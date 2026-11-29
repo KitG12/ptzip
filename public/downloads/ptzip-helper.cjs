@@ -72,8 +72,8 @@ function parseSony(buf){
  const f={};for(const part of buf.subarray(1).toString('latin1').split('\xff')){const i=part.indexOf(':');if(i>0)f[part.slice(0,i).replace(/[\x00-\x1f]/g,'')]=part.slice(i+1).trim();}
  if(!ipOK(f.IPADR))return null;
  const cidr=(f.MASK||'255.255.255.0').split('.').reduce((n,x)=>n+((+x).toString(2).match(/1/g)||[]).length,0);
- const pana=/^(AW-|AK-|CAM:)|panasonic/i.test((f.MODEL||'')+' '+(f.NAME||''))||/^(20[:-]C6[:-]EB|80[:-]C7[:-]55|00[:-]80[:-]45|08[:-]00[:-]23|BC[:-]C3[:-]42|00[:-]0B[:-]97)/i.test(f.MAC||'');
- return {brand:pana?'Panasonic':'Sony',protocol:'VISCA over IP',mac:(f.MAC||'Not reported').toUpperCase().slice(0,60),ip:f.IPADR,cidr:Math.min(30,Math.max(1,cidr)),gateway:ipOK(f.GATEWAY)?f.GATEWAY:'0.0.0.0',dns1:'0.0.0.0',dns2:'0.0.0.0',port:80,name:(f.NAME||f.MODEL||'Sony camera').slice(0,60),model:(f.MODEL||'Sony camera').slice(0,100),firmware:(f.SOFTVERSION||'Not reported').slice(0,60)};
+ const pana=/(^|\s)(AW-|AK-|CAM:)|panasonic/i.test((f.MODEL||'')+' '+(f.NAME||''))||/^(4C[:-]36[:-]4E|20[:-]C6[:-]EB|80[:-]C7[:-]55|00[:-]80[:-]45|08[:-]00[:-]23|BC[:-]C3[:-]42|00[:-]0B[:-]97)/i.test(f.MAC||'');
+ return {brand:pana?'Panasonic':'Sony',protocol:'VISCA over IP',mac:(f.MAC||'Not reported').toUpperCase().slice(0,60),ip:f.IPADR,cidr:Math.min(30,Math.max(1,cidr)),gateway:ipOK(f.GATEWAY)?f.GATEWAY:'0.0.0.0',dns1:'0.0.0.0',dns2:'0.0.0.0',port:80,name:(f.NAME||f.MODEL||'Sony camera').slice(0,60),model:(pana&&/^IPCARD$/i.test(f.MODEL||'')&&f.NAME?f.NAME:(f.MODEL||'Sony camera')).slice(0,100),firmware:(f.SOFTVERSION||'Not reported').slice(0,60)};
 }
 function sony(d=newDiag()){return udpSearch({listenPort:52380,destPort:52380,d,note:'quit other camera tools while scanning',key:c=>c.mac+c.ip,parse:b=>parseSony(b),packet:()=>SONY_ENQ});}
 // Bonjour/mDNS search (read-only) for Blackmagic and Canon services; same network range only.

@@ -78,3 +78,9 @@ describe('VISCA replies from Panasonic cameras', () => {
     expect(h.parseSony(r)).toMatchObject({ brand: 'Panasonic', ip: '192.168.1.147' });
   });
 });
+describe('Panasonic AW-UE100 replying with an IPCARD model', () => {
+  it('labels it Panasonic using its name and MAC', () => {
+    const r = Buffer.concat([Buffer.from([2]), Buffer.from('MAC:4C-36-4E-78-29-51\xffMODEL:IPCARD\xffSOFTVERSION:02.45\xffIPADR:192.168.1.154\xffMASK:255.255.255.0\xffNAME:AW-UE100\xff', 'latin1'), Buffer.from([3])]);
+    expect(h.parseSony(r)).toMatchObject({ brand: 'Panasonic', model: 'AW-UE100' });
+  });
+});
