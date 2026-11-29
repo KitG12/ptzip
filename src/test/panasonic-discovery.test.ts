@@ -72,3 +72,9 @@ describe.skipIf(!built)('Adapter-pinned broadcast sender (desktop app)', () => {
     } finally { delete process.env['PTZIP_BCAST']; cam.close(); }
   }, 10000);
 });
+describe('VISCA replies from Panasonic cameras', () => {
+  it('labels a Panasonic camera answering the VISCA search as Panasonic', () => {
+    const r = Buffer.concat([Buffer.from([2]), Buffer.from('MAC:20-C6-EB-EF-6D-CA\xffMODEL:AW-UE70\xffIPADR:192.168.1.147\xffMASK:255.255.255.0\xff', 'latin1'), Buffer.from([3])]);
+    expect(h.parseSony(r)).toMatchObject({ brand: 'Panasonic', ip: '192.168.1.147' });
+  });
+});
