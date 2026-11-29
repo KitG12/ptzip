@@ -3,7 +3,7 @@ import reelAsset from "@/assets/single-cell-films-reel.png.asset.json";
 
 const COMPANY_NAME = "SCF Ltd";
 const COMPANY_LEGAL_NAME = "Single Cell Films LTD";
-const OWNER_NAME = "F. Graham";
+const OWNER_NAME = "FG";
 const COPYRIGHT_YEAR = "2026";
 const COMPANY_LOGO = logoAsset.url;
 const COMPANY_MARK = reelAsset.url;

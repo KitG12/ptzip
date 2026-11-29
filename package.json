@@ -100,5 +100,5 @@
   "version": "1.1.0",
   "main": "electron/main.cjs",
   "productName": "ptzIP",
-  "author": "F. Graham <SCF Ltd>"
+  "author": "FG <SCF Ltd>"
 }
