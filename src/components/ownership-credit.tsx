@@ -1,8 +1,9 @@
 import logoAsset from "@/assets/single-cell-films-logo.png.asset.json";
 import reelAsset from "@/assets/single-cell-films-reel.png.asset.json";
 
-const COMPANY_NAME = "Single Cell Films LTD";
-const OWNER_NAME = "Fiona Graham";
+const COMPANY_NAME = "SCF Ltd";
+const COMPANY_LEGAL_NAME = "Single Cell Films LTD";
+const OWNER_NAME = "F. Graham";
 const COPYRIGHT_YEAR = "2026";
 const COMPANY_LOGO = logoAsset.url;
 const COMPANY_MARK = reelAsset.url;
@@ -29,7 +30,7 @@ export function OwnershipCredit({ compact = false }: OwnershipCreditProps) {
         Copyright &amp; ownership
       </span>
       <div className="ownership-body">
-        <img className="ownership-logo" src={COMPANY_LOGO} alt={`${COMPANY_NAME} logo`} />
+        <img className="ownership-logo" src={COMPANY_LOGO} alt={`${COMPANY_LEGAL_NAME} logo`} />
         <div className="ownership-text">
           <p className="ownership-company">{COMPANY_NAME}</p>
           <p>

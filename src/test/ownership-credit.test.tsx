@@ -12,9 +12,10 @@ describe("Copyright and ownership credit", () => {
 
     const credit = screen.getByRole("region", { name: /copyright & ownership/i });
 
-    expect(credit.textContent).toContain("Fiona Graham");
-    expect(credit.textContent).toContain("Single Cell Films LTD");
+    expect(credit.textContent).toContain("F. Graham");
+    expect(credit.textContent).toContain("SCF Ltd");
     expect(credit.textContent).toContain("© 2026");
+    expect(credit.textContent).not.toContain("Fiona Graham");
     expect(credit.textContent).toContain("All rights reserved");
     expect(screen.getByRole("img", { name: "Single Cell Films LTD logo" })).toHaveAttribute(
       "src",
@@ -27,8 +28,8 @@ describe("Copyright and ownership credit", () => {
 
     const credit = screen.getByTitle("Copyright and ownership");
 
-    expect(credit.textContent).toContain("Fiona Graham");
-    expect(credit.textContent).toContain("Single Cell Films LTD");
+    expect(credit.textContent).toContain("F. Graham");
+    expect(credit.textContent).toContain("SCF Ltd");
     expect(credit.querySelector("img")).toHaveAttribute("src", MARK_SRC);
   });
 });
