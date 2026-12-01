@@ -2322,3 +2322,35 @@ option {
 .report-copy:hover {
   border-color: var(--primary);
 }
+
+/* Rigs, presets and live monitoring */
+.rig-tools { display: flex; flex-wrap: wrap; gap: 8px 28px; padding: 8px 26px; border-bottom: 1px solid var(--border); font-size: 11px; color: var(--muted-foreground); }
+.rig-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.rig-group strong { color: var(--foreground); font-weight: 600; margin-right: 2px; }
+.rig-group select, .rig-group input { height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--background); color: var(--foreground); font-size: 11px; min-width: 0; }
+.rig-group input[aria-label="Rig name"] { width: 230px; max-width: 100%; }
+.rig-group input[type="number"] { width: 58px; }
+.rig-group button svg { width: 14px; height: 14px; }
+.monitor-flag, .offline-flag { display: inline-flex; align-items: center; gap: 5px; }
+.monitor-flag svg, .offline-flag svg { width: 13px; height: 13px; }
+.monitor-flag.on, .offline-flag { color: var(--success, var(--primary)); }
+/* Camera tools in the inspector */
+.camera-tools .tool-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.camera-tools button svg { width: 14px; height: 14px; }
+.camera-snapshot { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #000; border: 1px solid var(--border); border-radius: 6px; margin-bottom: 8px; }
+.tool-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 0 0 8px; font-size: 11px; line-height: 1.5; color: var(--muted-foreground); }
+.tool-note code { color: var(--foreground); overflow-wrap: anywhere; }
+.tool-note button { width: 24px; height: 24px; }
+.tool-label { display: block; width: 100%; font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-foreground); margin-bottom: 4px; }
+.move-pad { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; align-items: center; margin: 4px 0 10px; }
+.move-pad .tool-label { grid-column: 1 / -1; margin: 0; }
+.move-grid { display: grid; grid-template-columns: repeat(3, 34px); grid-template-rows: repeat(3, 34px); gap: 3px; touch-action: none; }
+.move-grid button { width: 34px; height: 34px; }
+.pad-up { grid-area: 1 / 2; } .pad-left { grid-area: 2 / 1; } .pad-stop { grid-area: 2 / 2; } .pad-right { grid-area: 2 / 3; } .pad-down { grid-area: 3 / 2; }
+.pad-stop { color: var(--destructive); }
+.zoom-buttons { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; touch-action: none; }
+.picture-settings { display: grid; gap: 8px; margin-bottom: 8px; }
+.picture-settings > div { display: flex; flex-wrap: wrap; gap: 5px; }
+.adopt-notice > div { display: grid; gap: 8px; justify-items: start; }
+.patch-fields input { width: 100%; }
+@media (max-width: 640px) { .rig-tools { padding-left: 14px; padding-right: 14px; } }

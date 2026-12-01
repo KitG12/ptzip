@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import { spawn, type ChildProcess } from "node:child_process";
+import { connect } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const req = createRequire(import.meta.url);
@@ -138,7 +139,7 @@ describe("RigRunner Panasonic camera moves", () => {
 
   it("refuses public addresses, other protocols and unknown ops", () => {
     expect(() => h.validatePtzRequest({ ip: "8.8.8.8", op: "move", pan: 1, tilt: 1 })).toThrow("private IPv4");
-    expect(() => h.validatePtzRequest({ ip, protocol: "visca", preset: 1 })).toThrow("Panasonic AW");
+    expect(() => h.validatePtzRequest({ ip, protocol: "ndi", preset: 1 })).toThrow("Unsupported camera protocol");
     expect(() => h.validatePtzRequest({ ip, op: "focus" })).toThrow("recall, move, zoom or store");
   });
 });
@@ -348,6 +349,37 @@ describe("RigRunner companion HTTP trust", () => {
     expect(await (await get("/capabilities", "wrong-token")).json()).toEqual({ error: "Invalid companion token." });
     expect(await (await get("/atem/state?ip=8.8.8.8")).json()).toEqual({ ok: false, error: "ATEM IP must be a private IPv4 address." });
     expect(await (await get("/scan")).json()).toEqual({ error: "POST required." });
+  });
+
+  // Opens /ws the way a browser does and returns the HTTP status line plus the first message, if any.
+  function openPush(path: string, origin = "https://rig-runner.lovable.app") {
+    return new Promise<{ status: string; first: string }>((resolve, reject) => {
+      const socket = connect(3344, "127.0.0.1");
+      let buffer = Buffer.alloc(0);
+      const finish = (first = "") => { socket.destroy(); resolve({ status: buffer.subarray(0, Math.max(0, buffer.indexOf("\r\n"))).toString(), first }); };
+      socket.on("connect", () => socket.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:3344\r\nOrigin: ${origin}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`));
+      socket.on("data", chunk => {
+        buffer = Buffer.concat([buffer, chunk]);
+        const end = buffer.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        if (!buffer.subarray(0, 12).toString().includes("101")) return finish();
+        const frame = buffer.subarray(end + 4), size = (frame[1] ?? 0) & 127;
+        if (frame.length >= 2 + size && size > 0) finish(frame.subarray(2, 2 + size).toString());
+      });
+      socket.on("error", reject);
+    });
+  }
+
+  it("opens live push only for a trusted origin with the pairing token, and never logs the token", async () => {
+    const ok = await openPush("/ws?token=rigrunner-test-token");
+    expect(ok.status).toContain("101");
+    expect(JSON.parse(ok.first)).toMatchObject({ type: "hello", version: h.HELPER_VERSION });
+    expect((await openPush("/ws?token=wrong-token")).status).toContain("401");
+    expect((await openPush("/ws")).status).toContain("401");
+    expect((await openPush("/ws?token=rigrunner-test-token", "https://example.com")).status).toContain("403");
+    const body = await (await post("https://rig-runner.lovable.app")).json();
+    expect(JSON.stringify(body.refusals)).not.toContain("wrong-token");
+    expect(body.refusals.some((r: { path: string; reason: string }) => r.path === "/ws" && r.reason === "token")).toBe(true);
   });
 
   it("answers a bad control command with ok false and the reason", async () => {

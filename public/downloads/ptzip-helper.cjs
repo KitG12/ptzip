@@ -15,7 +15,7 @@ const TRUSTED_ORIGINS = [
 ];
 const allowedOrigins = new Set(TRUSTED_ORIGINS);
 const suppliedOrigin = process.argv[2];
-// Local development is opt-in; packaged apps never enable this exception.
+// The desktop app serves its own offline copy from 127.0.0.1 and passes that origin here; nothing else enables this exception.
 if (process.env.PTZIP_DEV_ORIGIN === '1' && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(suppliedOrigin || '')) allowedOrigins.add(suppliedOrigin);
 // Refused requests are logged and kept (newest first, repeats merged) so the app can show why a site was turned away.
 const refusals = [];
@@ -27,7 +27,7 @@ function refusalReason(host, origin, allowed = allowedOrigins) {
  return '';
 }
 function noteRefusal(req, reason, list = refusals) {
- const entry = { time: new Date().toISOString(), reason, method: clip(req.method), path: clip(req.url), origin: clip(req.headers.origin), host: clip(req.headers.host), count: 1 };
+ const entry = { time: new Date().toISOString(), reason, method: clip(req.method), path: clip(String(req.url || '').split('?')[0]), origin: clip(req.headers.origin), host: clip(req.headers.host), count: 1 };
  const last = list[0];
  if (last && ['reason', 'method', 'path', 'origin', 'host'].every(k => last[k] === entry[k])) { last.time = entry.time; last.count++; return last; }
  list.unshift(entry); if (list.length > 5) list.length = 5;
@@ -171,7 +171,7 @@ async function panasonicApply(want){
 }
 async function announcedCamera(p) {
  const r=await ping(p.ip,p.port);
- return {id:`local-${p.ip}`,type:p.brand==='Blackmagic'&&!/studio/i.test(p.model)?'Cinema':'PTZ',brand:p.brand,model:p.model,name:p.name||p.model,ip:p.ip,port:p.port,securePort:443,mac:p.mac,serial:'Not reported',firmware:p.firmware||'Not reported',protocol:p.protocol,latency:r.latency,status:r.open?'Online':'Subnet Mismatch',source:'local',cidr:p.cidr,gateway:p.gateway,dns1:p.dns1,dns2:p.dns2};
+ return {id:`local-${p.ip}`,type:p.brand==='Blackmagic'&&!/studio/i.test(p.model)?'Cinema':'PTZ',brand:p.brand,model:p.model,name:p.name||p.model,ip:p.ip,port:p.port,securePort:443,mac:p.mac,serial:'Not reported',firmware:p.firmware||'Not reported',protocol:p.protocol,latency:r.latency,status:r.open?'Online':'Subnet Mismatch',source:'local',cidr:p.cidr,gateway:p.gateway,dns1:p.dns1,dns2:p.dns2,...(p.ndi?{ndi:p.ndi}:{})};
 }
 // Sony VISCA-over-IP network search (read-only): broadcast ENQ:network to UDP 52380; cameras answer even from other subnets.
 const SONY_ENQ=Buffer.from([0x02,...Buffer.from('ENQ:network'),0xff,0x03]);
@@ -185,21 +185,25 @@ function parseSony(buf){
 }
 function sony(d=newDiag()){return udpSearch({listenPort:52380,destPort:52380,d,note:'quit other camera tools while scanning',key:c=>c.mac+c.ip,parse:b=>parseSony(b),packet:()=>SONY_ENQ});}
 // Bonjour/mDNS search (read-only) for Blackmagic and Canon services; same network range only.
-const MDNS_SERVICES=['_blackmagic._tcp.local','_bmd_streaming._tcp.local','_canon-ptz._tcp.local'];
+const MDNS_SERVICES=['_blackmagic._tcp.local','_bmd_streaming._tcp.local','_canon-ptz._tcp.local','_ndi._tcp.local'];
+// NDI names come from computers as well as cameras, so only names of known camera makers may create a camera row.
+const ndiBrand=n=>/birddog/i.test(n)?'BirdDog':/ptzoptics/i.test(n)?'PTZOptics':/panasonic|\bAW-/i.test(n)?'Panasonic':/\b(BRC|SRG)-|sony/i.test(n)?'Sony':/lumens/i.test(n)?'Lumens':/\bCR-N\d|canon/i.test(n)?'Canon':'';
 function mdnsQuery(){const parts=[Buffer.from([0,0,0,0,0,MDNS_SERVICES.length,0,0,0,0,0,0])];for(const n of MDNS_SERVICES){for(const l of n.split('.'))parts.push(Buffer.from([l.length]),Buffer.from(l));parts.push(Buffer.from([0,0,12,0x80,1]));}return Buffer.concat(parts);}
 function readName(b,o,depth=0){const labels=[];while(o<b.length&&depth<20){const len=b[o];if(len===0){o++;break;}if((len&0xc0)===0xc0){const [n]=readName(b,((len&0x3f)<<8)|b[o+1],depth+1);labels.push(n);o+=2;return [labels.join('.'),o];}labels.push(b.subarray(o+1,o+1+len).toString('utf8'));o+=1+len;}return [labels.join('.'),o];}
 function parseMdns(b,from){
  try{if(b.length<12)return null;const count=b.readUInt16BE(4)+b.readUInt16BE(6)+b.readUInt16BE(8)+b.readUInt16BE(10);let o=12;const names=[];let ip=null;
   for(let i=0;i<b.readUInt16BE(4);i++){o=readName(b,o)[1]+4;}
   for(let i=b.readUInt16BE(4);i<count&&o<b.length;i++){const [name,n]=readName(b,o);o=n;const type=b.readUInt16BE(o),len=b.readUInt16BE(o+8);const data=o+10;names.push(name);if(type===12)names.push(readName(b,data)[0]);if(type===1&&len===4)ip=[...b.subarray(data,data+4)].join('.');o=data+len;}
-  const text=names.join(' ');const brand=/blackmagic|bmd/i.test(text)?'Blackmagic':/canon/i.test(text)?'Canon':null;if(!brand)return null;
+  const text=names.join(' ');const ndi=(names.find(n=>/\._ndi\._tcp/.test(n)&&!n.startsWith('_'))||'').split('._ndi._tcp')[0].slice(0,120);
+  const brand=/blackmagic|bmd/i.test(text)?'Blackmagic':/canon-ptz/i.test(text)?'Canon':null;if(!brand&&!ndi)return null;
   ip=ipOK(ip)?ip:from;if(!ipOK(ip))return null;
+  if(!brand){const maker=ndiBrand(ndi);return {brand:maker,ndi,protocol:'NDI (mDNS)',mac:'Not reported',ip,cidr:24,gateway:ip.split('.').slice(0,3).join('.')+'.1',dns1:'0.0.0.0',dns2:'0.0.0.0',port:80,name:ndi.slice(0,60),model:(maker?maker+' NDI camera':'NDI source')};}
   const inst=(names.find(n=>/\._(blackmagic|bmd_streaming|canon-ptz)\._tcp/.test(n)&&!n.startsWith('_'))||'').split('._')[0];
   return {brand,protocol:'Bonjour (mDNS)',mac:'Not reported',ip,cidr:24,gateway:ip.split('.').slice(0,3).join('.')+'.1',dns1:'0.0.0.0',dns2:'0.0.0.0',port:80,name:(inst||brand+' camera').slice(0,60),model:(inst||brand+' camera').slice(0,100)};
  }catch{return null;}
 }
 function mdns(){return new Promise(resolve=>{const found=new Map();const s=dgram.createSocket({type:'udp4',reuseAddr:true});const finish=()=>{try{s.close();}catch{}resolve([...found.values()]);};
- s.on('error',finish);s.on('message',(b,r)=>{const c=parseMdns(b,r.address);if(c)found.set(c.ip,c);});
+ s.on('error',finish);s.on('message',(b,r)=>{const c=parseMdns(b,r.address);if(c)found.set(c.ip+(c.ndi?'/ndi':''),c);});
  s.bind(()=>{const q=mdnsQuery();for(const n of connectedNetworks()){try{s.setMulticastInterface(n.address);s.send(q,5353,'224.0.0.251');}catch{}}});setTimeout(finish,2500);});}
 function parseTarget(input) {
  const n=ip=>ip.split('.').reduce((v,x)=>v*256+Number(x),0);
@@ -229,7 +233,7 @@ function connectedNetworks(interfaces = os.networkInterfaces()) {
 }
 // RigRunner hardware control. These routes never participate in discovery or camera address editing.
 // HELPER_VERSION must equal the package version (pinned by a test) so RigRunner can tell installers apart.
-const HELPER_VERSION = '1.4.0';
+const HELPER_VERSION = '1.5.0';
 const PTZ_TIMEOUT_MS = 3000;
 const PTZ_OPS = ['recall','move','zoom','store'];
 const ATEM_OPS = ['program','preview','cut','auto','usk','style','next','dsk','dskTie','ftb','aux','supersource','mediaPlayer','audio','stream','record'];
@@ -238,22 +242,40 @@ const two = n => String(n).padStart(2,'0');
 // Panasonic AW HTTP control: #R recall, #M store, #PTS pan/tilt speed and #Z zoom speed (01-99, 50 is stop).
 function validatePtzRequest(data) {
  if(!data||!ipOK(data.ip))throw Error('Camera IP must be a private IPv4 address.');
- if(data.protocol!==undefined&&!(typeof data.protocol==='string'&&/^(panasonic|aw)/i.test(data.protocol)))throw Error('Unsupported camera protocol. ptzIP controls Panasonic AW cameras only.');
+ const visca=typeof data.protocol==='string'&&/^(visca|sony)/i.test(data.protocol);
+ if(data.protocol!==undefined&&!visca&&!(typeof data.protocol==='string'&&/^(panasonic|aw)/i.test(data.protocol)))throw Error('Unsupported camera protocol. ptzIP controls Panasonic AW and VISCA over IP cameras.');
  const op=data.op===undefined?'recall':data.op;
  if(!PTZ_OPS.includes(op))throw Error('Camera op must be recall, move, zoom or store.');
+ const out=(aw,bytes)=>visca?{ip:data.ip,op,protocol:'visca',bytes,sent:bytes.map(b=>b.toString(16).padStart(2,'0')).join(' ')}:{ip:data.ip,op,sent:aw};
  if(op==='move'){
   if(!whole(data.pan,-49,49)||!whole(data.tilt,-49,49))throw Error('Pan and tilt must be whole numbers from -49 to 49.');
-  return {ip:data.ip,op,sent:'#PTS'+two(50+data.pan)+two(50+data.tilt)};
+  const speed=(v,max)=>Math.max(1,Math.round(Math.abs(v)/49*max));
+  return out('#PTS'+two(50+data.pan)+two(50+data.tilt),[0x81,1,6,1,speed(data.pan,0x18),speed(data.tilt,0x17),data.pan<0?1:data.pan>0?2:3,data.tilt>0?1:data.tilt<0?2:3,0xff]);
  }
  if(op==='zoom'){
   if(!whole(data.pos,-49,49))throw Error('Zoom must be a whole number from -49 to 49.');
-  return {ip:data.ip,op,sent:'#Z'+two(50+data.pos)};
+  return out('#Z'+two(50+data.pos),[0x81,1,4,7,data.pos===0?0:(data.pos>0?0x20:0x30)|Math.round(Math.abs(data.pos)/49*7),0xff]);
  }
  if(!whole(data.preset,1,100))throw Error('Preset must be a whole number from 1 to 100.');
- return {ip:data.ip,op,sent:(op==='store'?'#M':'#R')+two(data.preset-1)};
+ return out((op==='store'?'#M':'#R')+two(data.preset-1),[0x81,1,4,0x3f,op==='store'?1:2,data.preset-1,0xff]);
 }
-async function recallPtzPreset(data,fetcher=fetch) {
- const {ip,op,sent}=validatePtzRequest(data);
+// VISCA over IP (UDP 52381): 8-byte header (type, length, sequence) then the VISCA bytes. A reset comes first so the camera accepts sequence 1.
+const VISCA_PORT=52381;
+function viscaPacket(type,seq,payload){const h=Buffer.alloc(8);h.writeUInt16BE(type,0);h.writeUInt16BE(payload.length,2);h.writeUInt32BE(seq,4);return Buffer.concat([h,Buffer.from(payload)]);}
+const VISCA_ERRORS={1:'message too long',2:'command not recognised',3:'camera busy',4:'command cancelled',5:'no such command slot',0x41:'not possible right now'};
+function viscaExchange(ip,payload,{inquiry=false,port=VISCA_PORT,timeout=PTZ_TIMEOUT_MS}={}){return new Promise((resolve,reject)=>{
+ const s=dgram.createSocket('udp4');let done=false;
+ const end=(e,v)=>{if(done)return;done=true;clearTimeout(timer);try{s.close();}catch{}if(e)reject(e);else resolve(v);};
+ const timer=setTimeout(()=>end(Error(`Camera ${ip} did not answer VISCA within 3 seconds. Check its address and that VISCA over IP is switched on in the camera.`)),timeout);
+ s.on('error',e=>end(Error(`Could not reach camera ${ip}: ${e.message}`)));
+ s.on('message',b=>{if(b.length<10||b.readUInt16BE(0)!==0x0111)return;const body=b.subarray(8),kind=body[1]&0xf0;
+  if(kind===0x60)return end(Error(`Camera ${ip} refused the command (${VISCA_ERRORS[body[2]]||'error '+body[2]}).`));
+  if(kind===0x50||(!inquiry&&kind===0x40))end(null,[...body]);});
+ s.send(viscaPacket(0x0200,0,[1]),port,ip,()=>s.send(viscaPacket(inquiry?0x0110:0x0100,1,payload),port,ip,e=>{if(e)end(Error(`Could not reach camera ${ip}: ${e.message}`));}));
+});}
+async function recallPtzPreset(data,fetcher=fetch,visca=viscaExchange) {
+ const {ip,op,sent,bytes}=validatePtzRequest(data);
+ if(bytes){await visca(ip,bytes);return {ok:true,sent};}
  const url=`http://${ip}/cgi-bin/aw_ptz?cmd=${encodeURIComponent(sent)}&res=1`;
  let response;
  try{response=await fetcher(url,{signal:AbortSignal.timeout(PTZ_TIMEOUT_MS),redirect:'error'});}catch{throw Error(`Camera ${ip} did not answer within 3 seconds. Check its address and network.`);}
@@ -399,6 +421,66 @@ async function performAtem(data,getAtem=atemFor) {
  try{await runAtem(atem,command);}catch(e){if(e&&e.unsupported)throw e;throw Error(`ATEM ${command.ip} did not confirm ${command.op}: ${e&&e.message||e}`);}
  return {ok:true};
 }
+// Camera tools for the ptzIP inspector. Each acts on one private address the user picked; none of them is part of discovery.
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const camIp=data=>{if(!data||!ipOK(data.ip))throw Error('Camera IP must be a private IPv4 address.');return data.ip;};
+const LOGIN_NEEDED=ip=>`Camera ${ip} asked for its login. Open it in the browser and sign in there, or allow control without a login in the camera's own settings.`;
+async function awCommand(ip,script,cmd,fetcher=fetch){
+ let r;try{r=await fetcher(`http://${ip}/cgi-bin/${script}?cmd=${encodeURIComponent(cmd)}&res=1`,{signal:AbortSignal.timeout(PTZ_TIMEOUT_MS),redirect:'error'});}catch{throw Error(`Camera ${ip} did not answer within 3 seconds. Check its address and network.`);}
+ if(r.status===401||r.status===403)throw Error(LOGIN_NEEDED(ip));
+ if(!r.ok)throw Error(`Camera ${ip} refused the command (HTTP ${r.status}).`);
+ const text=String(await r.text()).trim().slice(0,120);
+ if(/^ER[123]/i.test(text))throw Error(`This camera model does not accept that setting (it answered ${text}).`);
+ return text;
+}
+// Identify: light the tally lamp for three seconds, then put it out. A lamp that is already lit may mean the camera is live, so it is never touched.
+const TALLY_BUSY='This camera\'s tally light is already on, so it may be live. ptzIP left it alone.';
+const TALLY_UNKNOWN='The camera did not report its tally light, so ptzIP did not flash it. Check that tally is enabled in the camera\'s settings.';
+async function identifyCamera(data,fetcher=fetch,wait=sleep,visca=viscaExchange){
+ const ip=camIp(data);
+ if(typeof data.protocol==='string'&&/^(visca|sony)/i.test(data.protocol)){
+  const now=await visca(ip,[0x81,9,0x7e,1,0x0a,0xff],{inquiry:true});
+  if(now[2]===2)throw Error(TALLY_BUSY);if(now[2]!==3)throw Error(TALLY_UNKNOWN);
+  await visca(ip,[0x81,1,0x7e,1,0x0a,0,2,0xff]);
+  try{await wait(3000);}finally{await visca(ip,[0x81,1,0x7e,1,0x0a,0,3,0xff]);}
+  return {ok:true,seconds:3};
+ }
+ const now=await awCommand(ip,'aw_ptz','#DA',fetcher);
+ if(/^dA1/i.test(now))throw Error(TALLY_BUSY);if(!/^dA0/i.test(now))throw Error(TALLY_UNKNOWN);
+ const lit=await awCommand(ip,'aw_ptz','#DA1',fetcher);
+ try{await wait(3000);}finally{await awCommand(ip,'aw_ptz','#DA0',fetcher);}
+ if(!/^dA1/i.test(lit))throw Error(TALLY_UNKNOWN);
+ return {ok:true,seconds:3};
+}
+// One still picture, read from the camera's own web service. Nothing is changed on the camera.
+const SNAPSHOT_PATHS={Panasonic:['/cgi-bin/camera?resolution=640'],Sony:['/oneshotimage.jpg'],Canon:['/-wvhttp-01-/image.cgi'],PTZOptics:['/snapshot.jpg'],BirdDog:['/snapshot.jpg']};
+async function cameraSnapshot(data,fetcher=fetch){
+ const ip=camIp(data),port=data.port===undefined?80:data.port;
+ if(!whole(port,1,65535))throw Error('Camera port must be from 1 to 65535.');
+ const paths=SNAPSHOT_PATHS[data.brand]||[...new Set(Object.values(SNAPSHOT_PATHS).flat())];let login=false,answered=false;
+ for(const path of paths){
+  let r;try{r=await fetcher(`http://${ip}:${port}${path}`,{signal:AbortSignal.timeout(PTZ_TIMEOUT_MS),redirect:'error'});}catch{continue;}
+  answered=true;if(r.status===401||r.status===403){login=true;continue;}if(!r.ok)continue;
+  const bytes=Buffer.from(await r.arrayBuffer());
+  if(bytes.length>3&&bytes.length<=4*1024*1024&&bytes[0]===0xff&&bytes[1]===0xd8)return {ok:true,image:'data:image/jpeg;base64,'+bytes.toString('base64')};
+ }
+ throw Error(login?LOGIN_NEEDED(ip):answered?`Camera ${ip} did not offer a still picture ptzIP can read. Use Open in Browser to see its picture.`:`Camera ${ip} did not answer within 3 seconds. Check its address and network.`);
+}
+// Picture settings on Panasonic AW cameras (aw_cam): white balance, iris mode and gain mode.
+const CCU_COMMANDS={whiteBalance:{auto:'OAW:0','3200K':'OAW:4','5600K':'OAW:5'},iris:{auto:'ORS:1',manual:'ORS:0'},gain:{auto:'OGU:80','0dB':'OGU:08'}};
+function validateCcuRequest(data){
+ const ip=camIp(data),group=Object.prototype.hasOwnProperty.call(CCU_COMMANDS,data.setting)?CCU_COMMANDS[data.setting]:null;
+ if(!group)throw Error('Setting must be whiteBalance, iris or gain.');
+ if(!Object.prototype.hasOwnProperty.call(group,data.value))throw Error(`${data.setting} must be one of: ${Object.keys(group).join(', ')}.`);
+ return {ip,sent:group[data.value]};
+}
+async function cameraCcu(data,fetcher=fetch){const {ip,sent}=validateCcuRequest(data);return {ok:true,sent,reply:await awCommand(ip,'aw_cam',sent,fetcher)};}
+// Stream address: only reported when the camera's RTSP port answers; the path is the maker's usual one, not read from the camera.
+const RTSP_PATHS={Panasonic:'/mediainput/h264/stream_1',Sony:'/video1',PTZOptics:'/1'};
+async function cameraStreams(data,check=ping){
+ const ip=camIp(data),open=(await check(ip,554)).open,path=RTSP_PATHS[data.brand];
+ return {ok:true,rtsp:open,url:open?`rtsp://${ip}:554${path||'/'}`:'',usual:!!path};
+}
 // What the real desk is doing, read from the open connection. Nothing is sent to the switcher.
 function atemSnapshot(ip,state) {
  if(!state)throw Error(`not connected: ATEM ${ip} has not reported its state yet.`);
@@ -417,12 +499,71 @@ async function atemState(ip,getAtem=atemFor) {
  if(!ipOK(ip))throw Error('ATEM IP must be a private IPv4 address.');
  return atemSnapshot(ip,(await getAtem(ip)).state);
 }
+function atemConnections(manager=atemManager){return {ok:true,switchers:manager?[...manager.connections].map(([ip,e])=>({ip,connected:!!e.connected,error:e.lastError||''})):[]};}
+// Live push for RigRunner (WebSocket on /ws). A client sends {"watch":{"atem":["<ip>"]}} and receives the desk state whenever it changes.
+const WS_MAX_CLIENTS=8,WS_MAX_WATCH=8;
+const wsAccept=key=>crypto.createHash('sha1').update(key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+function wsFrame(text,op=1){const p=Buffer.from(text);let h;if(p.length<126)h=Buffer.from([0x80|op,p.length]);else if(p.length<65536){h=Buffer.alloc(4);h[0]=0x80|op;h[1]=126;h.writeUInt16BE(p.length,2);}else{h=Buffer.alloc(10);h[0]=0x80|op;h[1]=127;h.writeBigUInt64BE(BigInt(p.length),2);}return Buffer.concat([h,p]);}
+// Reads one complete frame sent by a browser (always masked, at most 64 kB here). Returns null until the whole frame has arrived.
+function wsParse(buf){
+ if(buf.length<2)return null;let len=buf[1]&0x7f,o=2;
+ if(!(buf[1]&0x80)||len===127)return {op:8,text:'',size:buf.length};
+ if(len===126){if(buf.length<4)return null;len=buf.readUInt16BE(2);o=4;}
+ if(buf.length<o+4+len)return null;
+ const data=Buffer.alloc(len);for(let i=0;i<len;i++)data[i]=buf[o+4+i]^buf[o+(i&3)];
+ return {op:buf[0]&0x0f,text:data.toString('utf8'),size:o+4+len};
+}
+function createPushHub(getAtem=atemFor){
+ const watchers=new Map(),wired=new WeakSet();
+ const push=(ip,message)=>{for(const client of watchers.get(ip)||[])client.send({type:'atem',ip,...message});};
+ const snapshot=(ip,atem)=>{try{const {ok,...state}=atemSnapshot(ip,atem.state);return {connected:true,state};}catch{return {connected:true,state:null};}};
+ async function watch(client,ips){
+  if(!Array.isArray(ips)||ips.length>WS_MAX_WATCH||ips.some(ip=>!ipOK(ip)))throw Error(`Watch up to ${WS_MAX_WATCH} private IPv4 ATEM addresses.`);
+  for(const set of watchers.values())set.delete(client);
+  for(const ip of ips){
+   if(!watchers.has(ip))watchers.set(ip,new Set());watchers.get(ip).add(client);
+   Promise.resolve().then(()=>getAtem(ip)).then(atem=>{
+    if(!wired.has(atem)){wired.add(atem);let timer=null;
+     atem.on('stateChanged',()=>{if(timer)return;timer=setTimeout(()=>{timer=null;push(ip,snapshot(ip,atem));},50);});
+     atem.on('disconnected',()=>push(ip,{connected:false}));atem.on('connected',()=>push(ip,snapshot(ip,atem)));}
+    if(watchers.get(ip)?.has(client))client.send({type:'atem',ip,...snapshot(ip,atem)});
+   }).catch(e=>{if(watchers.get(ip)?.has(client))client.send({type:'atem',ip,connected:false,error:String(e&&e.message||e)});});
+  }
+ }
+ const leave=client=>{for(const set of watchers.values())set.delete(client);};
+ return {watch,leave,watchers};
+}
+const pushHub=createPushHub(),wsClients=new Set();
+function wsUpgrade(req,socket){
+ const deny=(code,reason)=>{noteRefusal(req,reason);socket.end(`HTTP/1.1 ${code} Refused\r\nConnection: close\r\n\r\n`);};
+ const refused=refusalReason(req.headers.host,req.headers.origin);if(refused)return deny(403,refused);
+ const url=new URL(req.url,'http://127.0.0.1:3344'),key=req.headers['sec-websocket-key'];
+ if(url.pathname!=='/ws'||!key)return deny(404,'method');
+ const given=url.searchParams.get('token');if(given!==token)return deny(401,given?'token':'no-token');
+ if(wsClients.size>=WS_MAX_CLIENTS)return deny(503,'method');
+ socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${wsAccept(key)}\r\n\r\n`);
+ const client={send:o=>{try{socket.write(wsFrame(JSON.stringify(o)));}catch{}}};let pending=Buffer.alloc(0);
+ const close=()=>{wsClients.delete(client);pushHub.leave(client);socket.destroy();};
+ wsClients.add(client);socket.on('close',close);socket.on('error',close);
+ client.send({type:'hello',version:HELPER_VERSION,watch:'send {"watch":{"atem":["<ip>"]}}'});
+ socket.on('data',chunk=>{
+  pending=Buffer.concat([pending,chunk]);if(pending.length>65536)return close();
+  for(let f=wsParse(pending);f;f=wsParse(pending)){
+   pending=pending.subarray(f.size);
+   if(f.op===8)return close();
+   if(f.op===9){socket.write(wsFrame(f.text,10));continue;}
+   if(f.op!==1)continue;
+   let message;try{message=JSON.parse(f.text);}catch{client.send({type:'error',error:'Send JSON.'});continue;}
+   if(message&&message.watch)pushHub.watch(client,message.watch.atem||[]).catch(e=>client.send({type:'error',error:e.message}));
+  }
+ });
+}
 function capabilities() {
- return {ok:true,version:HELPER_VERSION,protocols:{'panasonic-aw':PTZ_OPS,atem:ATEM_OPS},
+ return {ok:true,version:HELPER_VERSION,protocols:{'panasonic-aw':PTZ_OPS,visca:PTZ_OPS,atem:ATEM_OPS},push:{path:'/ws?token=<pairing token>',watch:'{"watch":{"atem":["<ip>"]}}'},switchers:'one live connection per ATEM address; several desks at once',
   notes:{presets:'count from 1',indexes:'me, key, bus, player and still count from 0',gain:'decibels',rate:'frames',layouts:Object.keys(SUPERSOURCE_LAYOUTS)}};
 }
 let busy = false;
-if(require.main!==module){module.exports={udpSearch,pinnedSend,newDiag,panasonicRequest,parsePanasonic,panasonicValidate,panasonicLink,panasonicSetRequest,panasonicConfirm,parsePanasonicAck,panasonicApply,parseSony,SONY_ENQ,parseMdns,mdnsQuery,TRUSTED_ORIGINS,PTZ_TIMEOUT_MS,validatePtzRequest,recallPtzPreset,validateAtemRequest,createAtemManager,performAtem,atemSnapshot,atemState,capabilities,HELPER_VERSION,refusalReason,noteRefusal};}else http.createServer(async(req,res)=>{
+if(require.main!==module){module.exports={udpSearch,pinnedSend,newDiag,panasonicRequest,parsePanasonic,panasonicValidate,panasonicLink,panasonicSetRequest,panasonicConfirm,parsePanasonicAck,panasonicApply,parseSony,SONY_ENQ,parseMdns,mdnsQuery,TRUSTED_ORIGINS,PTZ_TIMEOUT_MS,validatePtzRequest,recallPtzPreset,validateAtemRequest,createAtemManager,performAtem,atemSnapshot,atemState,capabilities,HELPER_VERSION,refusalReason,noteRefusal,viscaPacket,viscaExchange,identifyCamera,cameraSnapshot,validateCcuRequest,cameraCcu,cameraStreams,atemConnections,wsFrame,wsParse,wsAccept,createPushHub};}else http.createServer(async(req,res)=>{
  const origin=req.headers.origin;
  const refused=refusalReason(req.headers.host,origin);
  if(refused){noteRefusal(req,refused);res.writeHead(403,{'Content-Type':'text/plain','Cache-Control':'no-store'});res.end(`ptzIP refused this request (${refused}).`);return;}
@@ -435,12 +576,13 @@ if(require.main!==module){module.exports={udpSearch,pinnedSend,newDiag,panasonic
   const url=new URL(req.url,'http://127.0.0.1:3344');
   if(url.pathname==='/capabilities'){reply(capabilities());return;}
   if(url.pathname==='/atem/state'){await control(()=>atemState(url.searchParams.get('ip')));return;}
+  if(url.pathname==='/atem/connections'){reply(atemConnections());return;}
  }
  if(req.method!=='POST'){noteRefusal(req,'method');reply({error:'POST required.'});return;}
  let raw=''; for await(const chunk of req){raw+=chunk;if(raw.length>4096){reply({error:'Request too large.'});return;}}
  let data;try{data=JSON.parse(raw);}catch{reply({error:'Invalid JSON.'});return;}
  try {
- if(req.url==='/health'){reply({connected:true,networks:connectedNetworks(),version:HELPER_VERSION,capabilities:['panasonic-network','ptz-recall','ptz-control','atem','atem-state'],refusals});return;}
+ if(req.url==='/health'){reply({connected:true,networks:connectedNetworks(),version:HELPER_VERSION,capabilities:['panasonic-network','ptz-recall','ptz-control','ptz-visca','atem','atem-state','atem-multi','push','camera-identify','camera-snapshot','camera-ccu','camera-streams','ndi'],refusals});return;}
  if(req.url==='/ping'){if(!ipOK(data.ip)||!Number.isInteger(data.port)||data.port<1||data.port>65535)throw Error('Invalid private IPv4 address or port.');reply(await ping(data.ip,data.port));return;}
  if(req.url==='/scan'){
  if(busy)throw Error('A scan is already running.');
@@ -449,11 +591,15 @@ if(require.main!==module){module.exports={udpSearch,pinnedSend,newDiag,panasonic
  if(!target&&!networks.length)throw Error('No connected private IPv4 networks found. Connect Ethernet or Wi-Fi to your camera switch, or enter a private IP range.');
  const targets=target?parseTarget(target):[...new Set(networks.flatMap(n=>[n.address,...parseTarget(n.target)]))];
  const ports=data.ports||[80,443];if(!Array.isArray(ports)||ports.length<1||ports.length>16||ports.some(p=>!Number.isInteger(p)||p<1||p>65535))throw Error('Choose up to 16 valid ports.');
- busy=true;try{const diagnostics={panasonic:newDiag(),sony:newDiag()};const [announced,...lists]=await Promise.all([onvif(),panasonic(diagnostics.panasonic),sony(diagnostics.sony),mdns()]);const rank=x=>x.protocol==='Panasonic EasyIP'?2:x.brand==='Panasonic'?1:0;const pana=lists.flat().sort((x,y)=>rank(x)-rank(y));const ips=target?targets:[...new Set([...targets,...announced.keys()])];const devices=[];let index=0;await Promise.all(Array.from({length:24},async()=>{while(index<ips.length){const ip=ips[index++];for(const p of ports){const c=await inspect(ip,p,announced.get(ip)||'');if(c){devices.push(c);break;}}}}));const panaRows=await Promise.all(pana.filter(p=>!target||targets.includes(p.ip)).map(announcedCamera));for(const c of panaRows){const i=devices.findIndex(d=>d.ip===c.ip);if(i>=0)devices[i]={...devices[i],...c,brand:devices[i].brand==='Panasonic'&&c.brand==='Sony'?'Panasonic':c.brand,latency:devices[i].latency,status:devices[i].status};else devices.push(c);}reply({devices,networks,diagnostics});}finally{busy=false;}return;}
- if(req.url==='/add'){if(!ipOK(data.ip)||!Number.isInteger(data.port)||data.port<1||data.port>65535)throw Error('Enter a private IPv4 address and valid port.');let c=await inspect(data.ip,data.port,'',true);const diagnostics={panasonic:newDiag(),sony:newDiag()};if(!c){const p=(await Promise.all([panasonic(diagnostics.panasonic),sony(diagnostics.sony),mdns()])).flat().filter(x=>x.ip===data.ip).sort((x,y)=>(y.protocol==='Panasonic EasyIP')-(x.protocol==='Panasonic EasyIP'))[0];if(p)c=await announcedCamera(p);}reply({devices:c?[c]:[],diagnostics});return;}
+ busy=true;try{const diagnostics={panasonic:newDiag(),sony:newDiag()};const [announced,...lists]=await Promise.all([onvif(),panasonic(diagnostics.panasonic),sony(diagnostics.sony),mdns()]);const rank=x=>x.protocol==='Panasonic EasyIP'?2:x.brand==='Panasonic'?1:0;const all=lists.flat();const ndi=all.filter(x=>x.ndi);const pana=all.filter(x=>!x.ndi).sort((x,y)=>rank(x)-rank(y));const ips=target?targets:[...new Set([...targets,...announced.keys()])];const devices=[];let index=0;await Promise.all(Array.from({length:24},async()=>{while(index<ips.length){const ip=ips[index++];for(const p of ports){const c=await inspect(ip,p,announced.get(ip)||'');if(c){devices.push(c);break;}}}}));const panaRows=await Promise.all(pana.filter(p=>!target||targets.includes(p.ip)).map(announcedCamera));for(const c of panaRows){const i=devices.findIndex(d=>d.ip===c.ip);if(i>=0)devices[i]={...devices[i],...c,brand:devices[i].brand==='Panasonic'&&c.brand==='Sony'?'Panasonic':c.brand,latency:devices[i].latency,status:devices[i].status};else devices.push(c);}for(const n of ndi){const d=devices.find(x=>x.ip===n.ip);if(d)d.ndi=n.ndi;else if(n.brand&&(!target||targets.includes(n.ip)))devices.push(await announcedCamera(n));}reply({devices,networks,diagnostics});}finally{busy=false;}return;}
+ if(req.url==='/add'){if(!ipOK(data.ip)||!Number.isInteger(data.port)||data.port<1||data.port>65535)throw Error('Enter a private IPv4 address and valid port.');let c=await inspect(data.ip,data.port,'',true);const diagnostics={panasonic:newDiag(),sony:newDiag()};if(!c){const p=(await Promise.all([panasonic(diagnostics.panasonic),sony(diagnostics.sony),mdns()])).flat().filter(x=>x.ip===data.ip&&(!x.ndi||x.brand)).sort((x,y)=>(y.protocol==='Panasonic EasyIP')-(x.protocol==='Panasonic EasyIP'))[0];if(p)c=await announcedCamera(p);}reply({devices:c?[c]:[],diagnostics});return;}
  if(req.url==='/panasonic/network'){if(busy)throw Error('Wait for the current scan to finish, then try again.');const want=panasonicValidate(data);busy=true;try{reply(await panasonicApply(want));}finally{busy=false;}return;}
  if(req.url==='/ptz'){await control(()=>recallPtzPreset(data));return;}
  if(req.url==='/atem'){await control(()=>performAtem(data));return;}
+ if(req.url==='/camera/identify'){await control(()=>identifyCamera(data));return;}
+ if(req.url==='/camera/snapshot'){await control(()=>cameraSnapshot(data));return;}
+ if(req.url==='/camera/ccu'){await control(()=>cameraCcu(data));return;}
+ if(req.url==='/camera/streams'){await control(()=>cameraStreams(data));return;}
  throw Error('Unsupported action.');
  }catch(e){reply({error:e.message,...(e.details?{details:e.details}:{})});}
-}).on('error',e=>{console.error(e.code==='EADDRINUSE'?'ptzIP companion could not start: another program is already using 127.0.0.1:3344. Quit any other ptzIP or RigRunner helper, then reopen ptzIP.':`ptzIP companion could not start: ${e.message}`);process.exit(e.code==='EADDRINUSE'?48:1);}).listen(3344,'127.0.0.1',()=>console.log(`ptzIP companion listening on 127.0.0.1:3344\nTrusted origins: ${[...allowedOrigins].join(', ')}\nPairing token (paste into ptzIP or RigRunner): ${token}\nDiscovery and TCP checks are read-only. Camera settings change only when you confirm a Panasonic address change in ptzIP. RigRunner can recall PTZ presets and control ATEM switchers.`));
+}).on('upgrade',wsUpgrade).on('error',e=>{console.error(e.code==='EADDRINUSE'?'ptzIP companion could not start: another program is already using 127.0.0.1:3344. Quit any other ptzIP or RigRunner helper, then reopen ptzIP.':`ptzIP companion could not start: ${e.message}`);process.exit(e.code==='EADDRINUSE'?48:1);}).listen(3344,'127.0.0.1',()=>console.log(`ptzIP companion listening on 127.0.0.1:3344\nTrusted origins: ${[...allowedOrigins].join(', ')}\nPairing token (paste into ptzIP or RigRunner): ${token}\nDiscovery and TCP checks are read-only. Camera settings change only when you confirm a Panasonic address change in ptzIP. RigRunner can recall PTZ presets and control ATEM switchers.`));

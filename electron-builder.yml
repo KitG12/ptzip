@@ -6,12 +6,17 @@ directories: { output: electron-release, buildResources: build }
 # The helper is pre-bundled, so no node_modules are packaged or compiled (avoids node-gyp rebuilding unused native add-ons).
 npmRebuild: false
 nodeGypRebuild: false
-files: [electron/**, build/ptzip-helper.cjs, build/atemSocketChild.js, package.json, "!node_modules/**"]
+# build/app is the bundled copy of the app screens (made in CI by electron/prepare-app.mjs) so the app opens without internet.
+files: [electron/**, build/ptzip-helper.cjs, build/atemSocketChild.js, build/app/**, package.json, "!node_modules/**"]
 extraMetadata: { main: electron/main.cjs }
 mac:
   target: [{ target: dmg, arch: [universal] }]
   icon: build/icon.png
   category: public.app-category.utilities
+  # Used only when a Developer ID certificate is supplied to the release workflow.
+  hardenedRuntime: true
+  entitlements: electron/entitlements.mac.plist
+  entitlementsInherit: electron/entitlements.mac.plist
   extraResources: [{ from: build/native/ptzip-bcast, to: ptzip-bcast }]
   x64ArchFiles: Contents/Resources/ptzip-bcast
   artifactName: ptzIP-mac.${ext}

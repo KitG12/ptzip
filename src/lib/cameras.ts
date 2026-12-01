@@ -27,7 +27,36 @@ export type Camera = Network & {
   latency: number;
   status: "Online" | "Offline" | "Subnet Mismatch";
   source: "demo" | "local";
+  // Patch-sheet details the crew types in, and the NDI name a camera announces.
+  input?: string | undefined;
+  notes?: string | undefined;
+  ndi?: string | undefined;
 };
+// A camera row as the desktop companion reports it, and as saved rigs store it.
+export const liveCameraSchema = z.object({
+  id: z.string().max(100),
+  type: z.enum(["PTZ", "Cinema", "Studio/Other"]),
+  brand: z.string().max(60),
+  model: z.string().max(100),
+  name: z.string().max(60),
+  ip: ipv4,
+  port: z.number().int().min(1).max(65535),
+  securePort: z.number().int().min(1).max(65535),
+  mac: z.string().max(60),
+  serial: z.string().max(100),
+  firmware: z.string().max(60),
+  protocol: z.string().max(100),
+  latency: z.number().min(0),
+  status: z.enum(["Online", "Offline", "Subnet Mismatch"]),
+  source: z.literal("local"),
+  cidr: z.number().int().min(1).max(30),
+  gateway: ipv4,
+  dns1: ipv4,
+  dns2: ipv4,
+  input: z.string().max(40).optional(),
+  notes: z.string().max(200).optional(),
+  ndi: z.string().max(120).optional(),
+});
 export function mask(cidr: number) {
   return Array.from({ length: 4 }, (_, i) => Math.max(0, Math.min(8, cidr - i * 8)))
     .map((bits) => 256 - 2 ** (8 - bits))
@@ -221,6 +250,9 @@ export function csv(cameras: Camera[]) {
     "Protocol",
     "Port",
     "Firmware",
+    "Switcher Input",
+    "Notes",
+    "NDI Name",
   ];
   return [
     headers,
@@ -235,6 +267,9 @@ export function csv(cameras: Camera[]) {
       c.protocol,
       c.port,
       c.firmware,
+      c.input ?? "",
+      c.notes ?? "",
+      c.ndi ?? "",
     ]),
   ]
     .map((row) =>

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   Copy,
   ExternalLink,
@@ -72,6 +72,10 @@ export function CameraInspector({
   onIdentify,
   onRemote,
   onApplyLive,
+  onPatch,
+  onFindFree,
+  canAdopt,
+  tools,
   busy,
 }: {
   camera: Camera;
@@ -81,6 +85,10 @@ export function CameraInspector({
   onIdentify: (c: Camera) => void;
   onRemote: (c: Camera) => void;
   onApplyLive?: (c: Camera, next: Network) => Promise<void>;
+  onPatch?: (c: Camera) => void;
+  onFindFree?: (c: Camera) => Promise<Network | null>;
+  canAdopt?: boolean;
+  tools?: ReactNode;
   busy: boolean;
 }) {
   const [form, setForm] = useState<Network>({ ...camera });
@@ -102,9 +110,26 @@ export function CameraInspector({
       toast.error("Clipboard unavailable. Select the address to copy it.");
     }
   };
-  function prepare() {
+  const [adopting, setAdopting] = useState(false);
+  // Fills in a free address on this computer's network, then asks for the usual confirmation before anything is sent.
+  async function adopt() {
+    if (!onFindFree) return;
+    setAdopting(true);
+    setError("");
     try {
-      validateChange(camera, form, cameras);
+      const free = await onFindFree(camera);
+      if (!free) throw Error("ptzIP could not find a free address on your network. Enter one below instead.");
+      setForm(free);
+      prepare(free);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not find a free address.");
+    } finally {
+      setAdopting(false);
+    }
+  }
+  function prepare(values: Network = form) {
+    try {
+      validateChange(camera, values, cameras);
       const reason = liveChangeBlocker(camera, !!onApplyLive);
       if (reason) throw Error(reason);
       setConfirm(true);
@@ -252,7 +277,18 @@ export function CameraInspector({
                 {error}
               </p>
             )}
-            <Button className="w-full mt-3" disabled={!changed} onClick={prepare}>
+            {canAdopt && !liveChangeBlocker(camera, !!onApplyLive) && (
+              <div className="notice adopt-notice">
+                <Info />
+                <div>
+                  <p>This camera is on a different address range from this computer, so its web page will not open.</p>
+                  <Button size="sm" variant="outline" disabled={adopting} onClick={() => void adopt()}>
+                    {adopting ? "Finding a free address…" : "Move to my network"}
+                  </Button>
+                </div>
+              </div>
+            )}
+            <Button className="w-full mt-3" disabled={!changed} onClick={() => prepare()}>
               Reconfigure Network
               <ArrowRight />
             </Button>
@@ -312,6 +348,20 @@ export function CameraInspector({
             </dd>
           </dl>
         </section>
+        {onPatch && (
+          <section className="detail-section patch-fields">
+            <h3>Patch sheet</h3>
+            <div className="network-field">
+              <label htmlFor="patch-input">Switcher input</label>
+              <input id="patch-input" maxLength={40} placeholder="e.g. 3" value={camera.input ?? ""} onChange={(e) => onPatch({ ...camera, input: e.target.value })} />
+            </div>
+            <div className="network-field">
+              <label htmlFor="patch-notes">Notes</label>
+              <input id="patch-notes" maxLength={200} placeholder="Position, operator, cable…" value={camera.notes ?? ""} onChange={(e) => onPatch({ ...camera, notes: e.target.value })} />
+            </div>
+          </section>
+        )}
+        {tools}
         {camera.type === "Cinema" && (
           <div className="notice">
             <Info />
@@ -348,8 +398,8 @@ export function CameraInspector({
             <Button
               variant="outline"
               size="icon"
-              title={camera.source === "local" ? "Identify via camera controls — automatic tally not verified" : "Identify / Blink Tally"}
-              aria-label={camera.source === "local" ? "Identify via camera controls" : "Identify / Blink Tally"}
+              title="Identify: flash this camera's tally light for three seconds"
+              aria-label="Identify / Blink Tally"
               onClick={() => onIdentify(camera)}
             >
               <Radio />

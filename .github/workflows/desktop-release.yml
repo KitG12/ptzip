@@ -30,8 +30,38 @@ jobs:
       - name: Build adapter-pinned broadcast sender (macOS)
         if: runner.os == 'macOS'
         run: mkdir -p build/native && clang -O2 -arch arm64 -arch x86_64 -o build/native/ptzip-bcast electron/native/ptzip-bcast.c
-      - run: npx electron-builder --config electron-builder.yml ${{ matrix.flag }} --publish never
-        env: { CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
+      # The installer carries its own copy of the app screens so it opens with no internet. If this step fails, the app loads the published site instead.
+      - name: Bundle the app screens for offline use
+        continue-on-error: true
+        run: npx vite build && node electron/prepare-app.mjs
+      # Signing is optional. Add these repository secrets to sign: MAC_CSC_LINK + MAC_CSC_KEY_PASSWORD (Developer ID .p12, base64),
+      # APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID (notarisation), WIN_CSC_LINK + WIN_CSC_KEY_PASSWORD (Windows .pfx, base64).
+      - name: Build installer
+        shell: bash
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          for name in APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID WIN_CSC_LINK WIN_CSC_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then unset "$name"; fi
+          done
+          EXTRA=""
+          if [ "$RUNNER_OS" = "macOS" ] && [ -n "$MAC_CSC_LINK" ]; then
+            export CSC_LINK="$MAC_CSC_LINK" CSC_KEY_PASSWORD="$MAC_CSC_KEY_PASSWORD"
+            if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then EXTRA="-c.mac.notarize=true"; fi
+            echo "Signing the Mac installer."
+          elif [ "$RUNNER_OS" = "Windows" ] && [ -n "${WIN_CSC_LINK:-}" ]; then
+            echo "Signing the Windows installer."
+          else
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+            echo "No signing certificate supplied: building an unsigned installer."
+          fi
+          npx electron-builder --config electron-builder.yml ${{ matrix.flag }} --publish never $EXTRA
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.file }}

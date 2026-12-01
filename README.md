@@ -77,3 +77,11 @@ Camera Support lists implemented discovery methods, not certified models. Confir
 Camera passwords are entered only into the camera's own page in the system browser. ptzIP does not collect or store them, and they do not belong in reports or exports. Automatic tally commands remain unavailable until a read-only-discovery-independent vendor adapter is safely tested, including guaranteed tally reset.
 
 Installers remain unsigned. Signing needs the owner's Apple Developer account (Developer ID Application certificate and notarization credentials) and a Windows code-signing certificate or trusted signing service. Do not place certificates, passwords or keys in source. Configure them as GitHub Actions secrets when available; remove CSC_IDENTITY_AUTO_DISCOVERY=false only when Mac signing and notarization are configured and verify the resulting installers on real Mac/Windows machines before calling them signed.
+
+### v1.5.0 additions
+
+- **Works without internet.** Installers carry their own copy of the app screens (`build/app`, made in CI by `electron/prepare-app.mjs`) and open it from `127.0.0.1`; the published site is only a fallback.
+- **Updates.** *Download and open* saves the newer installer to Downloads, checks it against GitHub's published SHA-256 and opens it. Nothing installs by itself.
+- **Signing (optional).** Add repository secrets `MAC_CSC_LINK`, `MAC_CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`, `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD`; without them installers are unsigned.
+- **Camera tools** (`POST /camera/identify`, `/camera/snapshot`, `/camera/ccu`, `/camera/streams`): tally identify (never touches a lit tally), still picture, Panasonic white balance / iris / gain, stream-port check.
+- **RigRunner.** `POST /ptz` accepts `protocol: "visca"` for VISCA-over-IP cameras (same ops). Several ATEMs can be open at once; `GET /atem/connections` lists them. Live desk state: open `ws://127.0.0.1:3344/ws?token=<pairing token>` and send `{"watch":{"atem":["<ip>"]}}`; each change arrives as `{"type":"atem","ip","connected","state"}`.

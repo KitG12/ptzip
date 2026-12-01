@@ -36,7 +36,11 @@ import { CameraSupport } from "@/components/camera-support";
 import { outsideConnectedRanges } from "@/lib/connection-status";
 import { OwnershipCredit } from "@/components/ownership-credit";
 import { desktopBridge } from "@/lib/desktop";
-import { Camera, csv, demoCameras, download, ipv4 } from "@/lib/cameras";
+import { Camera, csv, demoCameras, download, ipv4, liveCameraSchema } from "@/lib/cameras";
+import { afterCheck, suggestAddress } from "@/lib/rig";
+import { downloadPatchPdf } from "@/lib/patch-pdf";
+import { CameraTools, controlProtocol } from "@/components/camera-tools";
+import { RigTools } from "@/components/rig-tools";
 import { initialDiscoveryMode, parseTarget } from "@/lib/discovery";
 import { CompanionSetup } from "@/components/companion-setup";
 import { ScanDiagnosis } from "@/components/scan-diagnosis";
@@ -68,27 +72,9 @@ const manualSchema = z
     (v) => v.end >= v.port && v.end - v.port < 16,
     "Choose an ascending range of up to 16 ports.",
   );
-const localSchema = z.object({
-  id: z.string().max(100),
-  type: z.enum(["PTZ", "Cinema", "Studio/Other"]),
-  brand: z.string().max(60),
-  model: z.string().max(100),
-  name: z.string().max(60),
-  ip: ipv4,
-  port: z.number().int().min(1).max(65535),
-  securePort: z.number().int().min(1).max(65535),
-  mac: z.string().max(60),
-  serial: z.string().max(100),
-  firmware: z.string().max(60),
-  protocol: z.string().max(100),
-  latency: z.number().min(0),
-  status: z.enum(["Online", "Offline", "Subnet Mismatch"]),
-  source: z.literal("local"),
-  cidr: z.number().int().min(1).max(30),
-  gateway: ipv4,
-  dns1: ipv4,
-  dns2: ipv4,
-});
+const localSchema = liveCameraSchema;
+const toolList = (value: unknown) => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string").slice(0, 40) : []);
+const HEARTBEAT_MS = 10000;
 export default function CameraFinder() {
   const [cameras, setCameras] = useState<Camera[]>([]);
   const [selected, setSelected] = useState("");
@@ -125,6 +111,9 @@ export default function CameraFinder() {
   const [refusals, setRefusals] = useState<Refusal[]>([]);
   const [connectionBusy, setConnectionBusy] = useState(false);
   const [connectionError, setConnectionError] = useState("");
+  const [tools, setTools] = useState<string[]>([]);
+  const cameraList = useRef<Camera[]>([]);
+  cameraList.current = cameras;
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
   const epoch = useRef(0);
   useEffect(() => {
@@ -175,7 +164,7 @@ export default function CameraFinder() {
     if (!paired) return;
     setConnectionBusy(true);
     setConnectionError("");
-    try { const result = await companion("/health"); readConnections(result.networks); setRefusals(parseRefusals(result.refusals)); }
+    try { const result = await companion("/health"); readConnections(result.networks); setRefusals(parseRefusals(result.refusals)); setTools(toolList(result.capabilities)); }
     catch (error) { setConnectionError(error instanceof Error ? error.message : "Could not read connections."); }
     finally { setConnectionBusy(false); }
   }
@@ -185,6 +174,40 @@ export default function CameraFinder() {
     return () => clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paired, scanning, token]);
+  // Live monitoring: every ten seconds each real camera is checked, so a dropped cable shows without rescanning.
+  const monitoring = paired && mode === "local" && !scanning && cameras.some((c) => c.source === "local");
+  useEffect(() => {
+    if (!monitoring) return;
+    let stopped = false, running = false;
+    async function beat() {
+      if (running) return;
+      running = true;
+      try {
+        const list = cameraList.current.filter((c) => c.source === "local").slice(0, 64);
+        const results = new Map<string, { open: boolean; latency: number }>();
+        for (let i = 0; i < list.length && !stopped; i += 8)
+          await Promise.all(list.slice(i, i + 8).map(async (c) => {
+            try {
+              const r = await companion("/ping", { ip: c.ip, port: c.port });
+              results.set(c.id, { open: r.open === true, latency: typeof r.latency === "number" ? r.latency : 0 });
+            } catch { /* no answer from the companion: leave this camera as it was */ }
+          }));
+        if (stopped || !results.size) return;
+        for (const c of list) {
+          const r = results.get(c.id);
+          if (!r) continue;
+          const next = afterCheck(c, r);
+          if (c.status === "Online" && next.status === "Offline") { log(`${c.name} (${c.ip}) stopped answering.`, "error"); toast.error(`${c.name} stopped answering`, { description: c.ip }); }
+          else if (c.status === "Offline" && next.status === "Online") log(`${c.name} (${c.ip}) is answering again.`, "success");
+        }
+        setCameras((cs) => cs.map((c) => { const r = results.get(c.id); return r ? afterCheck(c, r) : c; }));
+      } finally { running = false; }
+    }
+    const interval = setInterval(() => void beat(), HEARTBEAT_MS);
+    void beat();
+    return () => { stopped = true; clearInterval(interval); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [monitoring, token]);
   const filtered = cameras.filter(
     (c) =>
       (tab === "All" || c.type === tab) &&
@@ -451,6 +474,7 @@ export default function CameraFinder() {
       const health = await companion("/health");
       readConnections(health.networks);
       setRefusals(parseRefusals(health.refusals));
+      setTools(toolList(health.capabilities));
       setPaired(true);
       setMode("local");
       setCameras([]);
@@ -495,6 +519,64 @@ export default function CameraFinder() {
     log(`Exported ${filtered.length} cameras to CSV.`, "success");
     toast.success("Camera patch sheet exported");
     setModal(null);
+  }
+  async function exportPDF() {
+    try {
+      await downloadPatchPdf(filtered, scopeLabel);
+      log(`Exported ${filtered.length} cameras to a PDF patch sheet.`, "success");
+      toast.success("PDF patch sheet saved");
+      setModal(null);
+    } catch {
+      toast.error("Could not create the PDF.");
+    }
+  }
+  // A free address on this computer's network that nothing answers on, checked before it is offered.
+  async function findFreeAddress(c: Camera) {
+    const avoid: string[] = [];
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const next = suggestAddress(c, connections, cameras, avoid);
+      if (!next) return null;
+      const checks = await Promise.all([80, 443].map((p) => companion("/ping", { ip: next.ip, port: p })));
+      if (!checks.some((r) => r.open)) return next;
+      avoid.push(next.ip);
+    }
+    return null;
+  }
+  const controllable = filtered.filter((c) => c.source === "local" && c.status === "Online" && controlProtocol(c));
+  async function recallAll(preset: number) {
+    if (!window.confirm(`Send ${controllable.length} camera${controllable.length === 1 ? "" : "s"} to preset ${preset}? The cameras will move.`)) return;
+    const failed: string[] = [];
+    await Promise.all(controllable.map(async (c) => {
+      try {
+        const r = await companion("/ptz", { ip: c.ip, preset, protocol: controlProtocol(c) });
+        if (r.ok === false) throw Error(String(r.error));
+      } catch (e) {
+        failed.push(c.name);
+        log(`${c.name}: ${e instanceof Error ? e.message : "preset not sent"}`, "error");
+      }
+    }));
+    const sent = controllable.length - failed.length;
+    if (sent) log(`Preset ${preset} sent to ${sent} camera${sent === 1 ? "" : "s"}.`, "success");
+    if (failed.length) toast.error(`Preset ${preset} did not reach ${failed.join(", ")}`);
+    else toast.success(`Preset ${preset} sent to ${sent} camera${sent === 1 ? "" : "s"}`);
+  }
+  async function identify(c: Camera) {
+    const protocol = controlProtocol(c);
+    if (!protocol || !tools.includes("camera-identify")) {
+      toast.info(protocol ? "Install the latest ptzIP desktop app to flash the tally light. Opening the camera's own page instead." : "ptzIP can flash the tally light on Panasonic and Sony cameras. Opening this camera's own page instead.");
+      openRemote(c);
+      return;
+    }
+    toast.info(`Flashing the tally light on ${c.name} for three seconds…`);
+    try {
+      const r = await companion("/camera/identify", { ip: c.ip, protocol });
+      if (r.ok === false) throw Error(String(r.error));
+      log(`${c.name}: tally light flashed for three seconds.`, "success");
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "The camera did not answer.";
+      toast.error(message);
+      log(`${c.name}: ${message}`, "error");
+    }
   }
   const openRemote = (c: Camera) => {
     setRemote(c);
@@ -590,6 +672,24 @@ export default function CameraFinder() {
       <NetworkConnections networks={connections} paired={paired} scanning={scanning} manual={subnet} busy={connectionBusy} error={connectionError} onRefresh={() => void refreshConnections()} />
       <DesktopUpdates />
       <RigRunnerPairing token={token} refusals={refusals} onRefresh={() => void refreshConnections()} />
+      {mode === "local" && paired && (
+        <RigTools
+          cameras={cameras}
+          controllable={controllable.length}
+          monitoring={monitoring}
+          onRecall={recallAll}
+          onLoad={(list, name) => {
+            cancelScan();
+            setCameras(list);
+            setSelected(list[0]?.id ?? "");
+            setHasScanned(true);
+            setTab("All");
+            setBrand("All brands");
+            setSearch("");
+            log(`Loaded rig "${name}" · ${list.length} cameras. Checking which ones answer…`, "success");
+          }}
+        />
+      )}
       {targetError && (
         <p className="target-error form-error" role="alert">
           {targetError}
@@ -934,6 +1034,7 @@ export default function CameraFinder() {
                   <b>Panasonic EasyIP</b>
                   <b>Sony VISCA</b>
                   <b>Bonjour</b>
+                  <b>NDI</b>
                   <b>ONVIF</b>
                   <b>HTTP identification</b>
                   <b>TCP checks</b>
@@ -990,18 +1091,17 @@ export default function CameraFinder() {
                   log(`${c.name} accepted the change to ${next.ip} but has not reported it yet. Scan again to check.`);
                 }
               }}
+              onPatch={(c) => setCameras((cs) => cs.map((x) => (x.id === c.id ? c : x)))}
+              onFindFree={findFreeAddress}
+              canAdopt={camera.source === "local" && !!suggestAddress(camera, connections, cameras)}
+              tools={camera.source === "local" && paired ? <CameraTools camera={camera} run={companion} tools={tools} log={log} /> : null}
               onPing={ping}
               onRemote={openRemote}
               onIdentify={(c) => {
                 if (c.source === "demo") {
                   toast.success(`${c.name} · tally blinking (simulation)`);
                   log(`Identify signal sent to ${c.name} (simulation).`);
-                } else {
-                  toast.info(
-                    "Use the camera Web UI to identify this device. The local companion does not transmit tally commands.",
-                  );
-                  openRemote(c);
-                }
+                } else void identify(c);
               }}
               busy={pingBusy}
             />
@@ -1026,7 +1126,7 @@ export default function CameraFinder() {
           <ShieldCheck />
           {mode === "demo"
             ? "Demo mode · no physical devices modified"
-            : "Read-only local discovery"}
+            : "Scanning never changes cameras"}
         </span>
         <OwnershipCredit compact />
         <span>
@@ -1170,6 +1270,14 @@ export default function CameraFinder() {
                   </span>
                   <ArrowRight />
                 </Button>
+                <Button variant="outline" onClick={() => void exportPDF()}>
+                  <ArrowDownToLine />
+                  <span>
+                    <strong>Save PDF patch sheet</strong>
+                    <small>Formatted sheet with switcher inputs and notes</small>
+                  </span>
+                  <ArrowRight />
+                </Button>
                 <Button
                   variant="outline"
                   onClick={() => {
@@ -1179,8 +1287,8 @@ export default function CameraFinder() {
                 >
                   <Printer />
                   <span>
-                    <strong>Print / Save PDF</strong>
-                    <small>Formatted camera patch sheet</small>
+                    <strong>Print</strong>
+                    <small>Send the patch sheet to a printer</small>
                   </span>
                   <ArrowRight />
                 </Button>
@@ -1188,8 +1296,8 @@ export default function CameraFinder() {
               <div className="notice">
                 <CircleHelp />
                 <p>
-                  Includes only cameras matching your filters. For PDF, choose Save as PDF in the
-                  print dialog.
+                  Includes only cameras matching your filters. Switcher inputs and notes are typed
+                  in each camera's Patch sheet section.
                 </p>
               </div>
             </>
@@ -1271,7 +1379,7 @@ export default function CameraFinder() {
         <table>
           <thead>
             <tr>
-              {["Camera", "Type", "Brand / Model", "IP", "MAC", "Port", "Status"].map((h) => (
+              {["Camera", "Type", "Brand / Model", "IP", "MAC", "Port", "Input", "Notes", "Status"].map((h) => (
                 <th key={h}>{h}</th>
               ))}
             </tr>
@@ -1287,6 +1395,8 @@ export default function CameraFinder() {
                 <td>{c.ip}</td>
                 <td>{c.mac}</td>
                 <td>{c.port}</td>
+                <td>{c.input ?? ""}</td>
+                <td>{c.notes ?? ""}</td>
                 <td>{c.status}</td>
               </tr>
             ))}

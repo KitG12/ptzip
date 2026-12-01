@@ -5,8 +5,19 @@ export const installers = {
   mac: releasesBase ? `${releasesBase}/ptzIP-mac.dmg` : "",
   win: releasesBase ? `${releasesBase}/ptzIP-win.exe` : "",
 };
-export type DesktopUpdate = { installed: string; latest: string; available: boolean; url: string; checkedAt: string };
-export type DesktopBridge = { token: string; version: string; checkUpdates?: () => Promise<DesktopUpdate> };
+export type DesktopUpdate = { installed: string; latest: string; available: boolean; url: string; checkedAt: string; digest?: string };
+export type InstalledUpdate = { file: string; verified: boolean; opened: boolean };
+// Newer installers add the optional calls; older ones only have the token, version and update check.
+export type DesktopBridge = {
+  token: string;
+  version: string;
+  offline?: boolean;
+  checkUpdates?: () => Promise<DesktopUpdate>;
+  installUpdate?: () => Promise<InstalledUpdate>;
+  onUpdateProgress?: (callback: (fraction: number) => void) => () => void;
+  loadRigs?: () => Promise<string>;
+  saveRigs?: (text: string) => Promise<boolean>;
+};
 export function desktopBridge(): DesktopBridge | null {
   if (typeof window === "undefined") return null;
   return (window as unknown as { ptzipDesktop?: DesktopBridge }).ptzipDesktop ?? null;

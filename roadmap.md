@@ -6,7 +6,7 @@
 - [x] Publish website — live at https://ptzip.lovable.app with the copyright credit and logo; download links serve the v1.1.0 installers.
 - [x] v1.1.0 Desktop release — published on GitHub (run 4, commit c945cdd); Mac and Windows installers now serve from releases/latest.
 - [ ] 1. Verified model support — blocked on model details and physical camera tests.
-- [ ] 4. Tally identification — blocked on safely tested vendor adapters and physical cameras.
+- [x] 4. Tally identification — built in v1.5.0 for Panasonic and Sony (never touches a lit tally); confirm on physical cameras.
 - [x] 5. Password-protected controls — retain camera-owned browser login without collecting or exporting credentials; physical camera login verification is pending.
 - [ ] 6. Signed installers — blocked on Apple Developer and Windows signing certificates.
 
@@ -47,5 +47,17 @@
 - [x] Companion logs each refused request (origin and host received) and the Pair with RigRunner panel shows the most recent ones; a taken port 3344 is reported at startup (v1.3.2).
 - [ ] RigRunner 403 on Mac/Brave — the v1.3.0 installer's helper does trust RigRunner; cause to be read from the refusal panel in v1.3.2.
 - [x] Full RigRunner control in the helper (v1.4.0): Panasonic move, zoom and preset store; ATEM keys, transition style and selection, DSK, fade to black, aux, SuperSource, media player, audio, stream and record; GET /capabilities and GET /atem/state. Tested against stand-ins only.
-- [ ] v1.4.0 installers — start building on GitHub when this commit syncs; supersedes the v1.3.2 build.
+- [x] v1.4.0 installers — superseded by v1.5.0.
 - [ ] Confirm the new camera and switcher commands on physical Panasonic cameras and a physical ATEM.
+
+## v1.5.0 improvement list
+- [x] Packaging: the desktop app carries its own screens and opens with no internet; one-click "Download and open" updates checked against the published checksum; release workflow signs and notarises when certificates are added as repository secrets.
+- [x] Inspection: tally identify, still picture, hold-to-move test pad, Panasonic white balance / iris / gain.
+- [x] Discovery: "Move to my network" for Panasonic cameras on another range, live monitoring every ten seconds, NDI names and stream-port check.
+- [x] Workflow: saved rigs (save, load, delete, export and import a file), switcher input and notes per camera, real PDF patch sheet, one preset on every controllable camera.
+- [x] RigRunner bridge: VISCA over IP on /ptz, several ATEMs at once with GET /atem/connections, live desk state pushed on /ws.
+- [ ] v1.5.0 installers — building on GitHub from the "(v1.5.0)" commit; check the run succeeded and the offline-copy step passed.
+- [ ] Signed installers — the user has no Apple Developer ID or Windows certificate yet; add them as repository secrets (names are in the release workflow) when bought.
+- [ ] Change addresses on Sony and Canon cameras — not built: needs a physical camera (or a recorded exchange) to confirm the setup packet before ptzIP writes to one.
+- [ ] Shutter control and pushing camera positions to RigRunner — not built: commands differ per model and need cameras to confirm.
+- [ ] Confirm v1.5.0 camera tools, NDI and VISCA on physical cameras; update RigRunner to use /ws and protocol "visca".

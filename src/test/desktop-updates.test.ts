@@ -37,3 +37,41 @@ describe("native installer update checks", () => {
     expect(fetcher.mock.calls[0]?.[1]?.body).toBeUndefined();
   });
 });
+describe("one-click installer download", () => {
+  const fs = createRequire(resolve("package.json"))("node:fs") as typeof import("node:fs");
+  const os = createRequire(resolve("package.json"))("node:os") as typeof import("node:os");
+  const crypto = createRequire(resolve("package.json"))("node:crypto") as typeof import("node:crypto");
+  const download = (createRequire(resolve("package.json"))("./electron/updates.cjs") as {
+    downloadInstaller: (update: object, folder: string, options: { fetcher: typeof fetch; onProgress?: (fraction: number) => void }) => Promise<{ file: string; verified: boolean }>;
+  }).downloadInstaller;
+  const bytes = Buffer.from("installer bytes");
+  const sha = crypto.createHash("sha256").update(bytes).digest("hex");
+  const update = (over: object = {}) => ({ installed: "1.4.0", latest: "1.5.0", available: true, url: "https://github.com/KitG12/ptzIP/releases/download/v1.5.0/ptzIP-mac.dmg", digest: sha, ...over });
+  const folder = () => fs.mkdtempSync(`${os.tmpdir()}/ptzip-update-`);
+  const fetcher = (async () => new Response(bytes, { headers: { "content-length": String(bytes.length) } })) as unknown as typeof fetch;
+
+  it("saves the installer and confirms it matches the published checksum", async () => {
+    const dir = folder();
+    const progress: number[] = [];
+    const saved = await download(update(), dir, { fetcher, onProgress: f => progress.push(f) });
+    expect(saved.verified).toBe(true);
+    expect(saved.file.endsWith("ptzIP-1.5.0-mac.dmg")).toBe(true);
+    expect(fs.readFileSync(saved.file).equals(bytes)).toBe(true);
+    expect(progress.at(-1)).toBe(1);
+  });
+  it("deletes a download that does not match the published checksum", async () => {
+    const dir = folder();
+    await expect(download(update({ digest: "0".repeat(64) }), dir, { fetcher })).rejects.toThrow("did not match");
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+  it("downloads only a newer ptzIP installer from the ptzIP releases", async () => {
+    const dir = folder();
+    await expect(download(update({ url: "https://example.com/ptzIP-mac.dmg" }), dir, { fetcher })).rejects.toThrow("No newer installer");
+    await expect(download(update({ available: false }), dir, { fetcher })).rejects.toThrow("No newer installer");
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+  it("carries the published checksum from the release into the update", () => {
+    const data = { tag_name: "v1.5.0", draft: false, prerelease: false, assets: [{ name: "ptzIP-mac.dmg", browser_download_url: "https://github.com/KitG12/ptzIP/releases/download/v1.5.0/ptzIP-mac.dmg", digest: `sha256:${sha}` }] };
+    expect(native.releaseResult(data, "1.4.0", "darwin")).toMatchObject({ digest: sha, available: true });
+  });
+});
