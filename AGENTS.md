@@ -47,4 +47,4 @@ use the editor.
 - Read connected interface addresses from authenticated companion health responses, refresh while idle, and preserve multiple adapters sharing a subnet so crew can see actual connections.
 - Address-range badges compare camera addresses with actual interface prefixes, not bounded sweep prefixes; an unanswered web port alone is not evidence of a different subnet.
 - Desktop releases use the package version for manual release tags; bump it when native scanner or shell code changes so update checks can distinguish installers.
-- The companion records refused requests (reason, origin, host; clipped, last five, repeats merged) and returns them only in the authenticated /health reply, so 403s can be diagnosed without exposing them to untrusted sites.
+- The companion records every refused request, including wrong or missing tokens but never the token itself (reason, origin, host; clipped, last five, repeats merged) and returns them only in the authenticated /health reply, so 403s can be diagnosed without exposing them to untrusted sites.

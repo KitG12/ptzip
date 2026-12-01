@@ -299,8 +299,8 @@ if(require.main!==module){module.exports={udpSearch,pinnedSend,newDiag,panasonic
  const headers={'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'Content-Type, X-Camera-Token','Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Private-Network':'true','Content-Type':'application/json','Cache-Control':'no-store'};
  if(req.method==='OPTIONS'){res.writeHead(204,headers);res.end();return;}
  res.writeHead(200,headers); const reply=x=>res.end(JSON.stringify(x));
- if(req.headers['x-camera-token']!==token){reply({error:'Invalid companion token.'});return;}
- if(req.method!=='POST'){reply({error:'POST required.'});return;}
+ if(req.headers['x-camera-token']!==token){noteRefusal(req,req.headers['x-camera-token']?'token':'no-token');reply({error:'Invalid companion token.'});return;}
+ if(req.method!=='POST'){noteRefusal(req,'method');reply({error:'POST required.'});return;}
  let raw=''; for await(const chunk of req){raw+=chunk;if(raw.length>4096){reply({error:'Request too large.'});return;}}
  let data;try{data=JSON.parse(raw);}catch{reply({error:'Invalid JSON.'});return;}
  try {

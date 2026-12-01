@@ -202,5 +202,8 @@ describe("RigRunner companion HTTP trust", () => {
   it("still requires the pairing token in X-Camera-Token", async () => {
     const response = await post("https://rig-runner.lovable.app", "wrong-token");
     expect(await response.json()).toEqual({ error: "Invalid companion token." });
+    const body = await (await post("https://rig-runner.lovable.app")).json();
+    expect(body.refusals[0]).toMatchObject({ reason: "token", origin: "https://rig-runner.lovable.app", host: "127.0.0.1:3344" });
+    expect(JSON.stringify(body.refusals)).not.toContain("wrong-token");
   });
 });
