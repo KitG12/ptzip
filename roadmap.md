@@ -34,6 +34,10 @@
 - [x] Show Single Cell Films LTD name and the supplied company logo in the copyright and ownership credit.
 - [x] Add a zero-camera diagnosis with searched connections, method results, next steps and a complete report.
 - [x] Rebrand the icon: no perforation marks, bigger lens and target, blue PTZ lens in the centre; rebuilt every icon size, favicon and installer icon.
-- [ ] Publish approved-logo desktop installers — GitHub run 45473809479 requested on approved-artwork commit 8e3a07a; waiting for GitHub's queued build to start and finish.
 - [x] Change a Panasonic camera's IP address, mask, gateway, DNS and port from the inspector (v1.2.0).
-- [ ] Publish v1.2.0 desktop installers and the website so the address change reaches the installed app — waiting on the user's go-ahead.
+- [x] Trust only the three supplied RigRunner origins alongside ptzIP; keep 127.0.0.1:3344, pairing-token checks, and accept X-Camera-Token.
+- [x] Add validated Panasonic preset recall (POST /ptz) and persistent reconnecting ATEM control (POST /atem) without changing scanning or address editing.
+- [x] Bundle atem-connection into the desktop helper; expose ptz-recall and atem in /health.
+- [x] Add a Pair with RigRunner panel with a persistent token, working Copy button, and restart behaviour.
+- [x] Test bridge rules, bundled PTZ/ATEM behaviour, existing scanning/address editing, and the pairing panel.
+- [ ] Publish the v1.3.0 website and build new Mac and Windows installers.

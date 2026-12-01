@@ -29,6 +29,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { CameraInspector, CameraGlyph } from "@/components/camera-inspector";
 import { DesktopDownload } from "@/components/desktop-download";
 import { DesktopUpdates } from "@/components/desktop-updates";
+import { RigRunnerPairing } from "@/components/rigrunner-pairing";
 import { NetworkConnections } from "@/components/network-connections";
 import { CameraSupport } from "@/components/camera-support";
 import { outsideConnectedRanges } from "@/lib/connection-status";
@@ -585,6 +586,7 @@ export default function CameraFinder() {
       </div>
       <NetworkConnections networks={connections} paired={paired} scanning={scanning} manual={subnet} busy={connectionBusy} error={connectionError} onRefresh={() => void refreshConnections()} />
       <DesktopUpdates />
+      <RigRunnerPairing token={token} />
       {targetError && (
         <p className="target-error form-error" role="alert">
           {targetError}
@@ -1142,8 +1144,8 @@ export default function CameraFinder() {
                 <p>
                   This helper supports ONVIF discovery, HTTP camera identification and TCP checks.
                   Easy IP, VISCA, mDNS and vendor network rewriting require tested desktop adapters.
-                  Browsers cannot use raw UDP sockets. Only your app’s origin and pairing token are
-                  accepted.
+                  Browsers cannot use raw UDP sockets. Only the trusted ptzIP and RigRunner origins with the
+                  pairing token are accepted. RigRunner can also recall Panasonic presets and control ATEM switchers.
                 </p>
               </div>
             </>

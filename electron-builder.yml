@@ -3,7 +3,7 @@ productName: ptzIP
 copyright: Copyright © 2026 FG · SCF Ltd
 electronVersion: 33.2.0
 directories: { output: electron-release, buildResources: build }
-files: [electron/**, public/downloads/ptzip-helper.cjs, package.json]
+files: [electron/**, build/ptzip-helper.cjs, build/atemSocketChild.js, package.json]
 extraMetadata: { main: electron/main.cjs }
 mac:
   target: [{ target: dmg, arch: [universal] }]

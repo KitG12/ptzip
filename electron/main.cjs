@@ -2,13 +2,12 @@
 // companion natively (UDP/multicast ONVIF, HTTP identification, TCP checks) with automatic pairing.
 const { app, BrowserWindow, utilityProcess, shell, ipcMain } = require('electron');
 const { checkRelease } = require('./updates.cjs');
+const { pairingToken } = require('./pairing.cjs');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const APP_URL = process.env.PTZIP_URL || 'https://ptzip.lovable.app';
 const origin = new URL(APP_URL).origin;
-const token = crypto.randomBytes(24).toString('hex');
-process.env.PTZIP_TOKEN = token;
+let token;
 let helper;
 let updateRequest;
 let lastUpdate;
@@ -23,8 +22,12 @@ ipcMain.handle('ptzip:check-updates', async event => {
 // macOS: bundled sender that pins camera-search broadcasts to each adapter (see electron/native).
 const bcast = path.join(process.resourcesPath || '', 'ptzip-bcast');
 function startHelper() {
-  helper = utilityProcess.fork(path.join(__dirname, '..', 'public', 'downloads', 'ptzip-helper.cjs'), [origin], {
-    env: { ...process.env, PTZIP_TOKEN: token, ...(fs.existsSync(bcast) ? { PTZIP_BCAST: bcast } : {}) }, stdio: 'inherit',
+  token = pairingToken(path.join(app.getPath('userData'), 'rigrunner-pairing-token'));
+  process.env.PTZIP_TOKEN = token;
+  const bundled = path.join(__dirname, '..', 'build', 'ptzip-helper.cjs');
+  const source = path.join(__dirname, '..', 'public', 'downloads', 'ptzip-helper.cjs');
+  helper = utilityProcess.fork(fs.existsSync(bundled) ? bundled : source, [origin], {
+    env: { ...process.env, PTZIP_TOKEN: token, ...(origin.startsWith('http://localhost') || origin.startsWith('http://127.0.0.1') ? { PTZIP_DEV_ORIGIN: '1' } : {}), ...(fs.existsSync(bcast) ? { PTZIP_BCAST: bcast } : {}) }, stdio: 'inherit',
   });
 }
 function createWindow() {

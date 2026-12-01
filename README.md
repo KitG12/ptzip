@@ -12,7 +12,7 @@ ptzIP starts with an empty device list in Live Discovery. No network requests ar
 4. Paste the terminal's pairing token into ptzIP and allow browser local-network access.
 5. Click **Scan Network** to automatically scan connected private IPv4 interfaces. If you click before pairing, setup opens immediately and scanning starts when pairing succeeds. Leave the target blank for automatic selection, or enter a private IP, CIDR from /24 to /32, or full range such as `192.168.1.140 - 192.168.1.160`. Manual sweeps are limited to 256 addresses. Larger connected subnets are bounded to the interface's local /24 plus ONVIF announcements; use explicit ranges to check additional addresses. Use Manual IP to query an individual camera, such as `192.168.1.147`, with its web service port.
 
-The companion binds to `127.0.0.1:3344`, verifies the exact app origin and pairing token, and supports ONVIF discovery, HTTP camera identification, and TCP checks. It must run on the same computer as the browser and have access to the camera switch or routed VLAN. An open service without identifiable camera branding is not listed as a camera. Unknown MAC, serial and firmware values remain “Not reported”. Discovery is read-only. The one action that changes a camera is the Panasonic address change (IP address, subnet mask, gateway, DNS and HTTP port), sent only after you confirm it in the inspector; other brands are changed in their own web pages. Cinema camera addresses must be set on the camera or via DHCP.
+The companion binds to `127.0.0.1:3344`, verifies the pairing token in `X-Camera-Token`, and accepts only the exact ptzIP and RigRunner origins listed in the helper. It supports ONVIF discovery, HTTP camera identification, and TCP checks. It must run on the same computer as the browser and have access to the camera switch or routed VLAN. An open service without identifiable camera branding is not listed as a camera. Unknown MAC, serial and firmware values remain “Not reported”. Discovery is read-only. The one action that changes a camera is the Panasonic address change (IP address, subnet mask, gateway, DNS and HTTP port), sent only after you confirm it in the inspector; other brands are changed in their own web pages. Cinema camera addresses must be set on the camera or via DHCP.
 
 ## Install ptzIP
 
@@ -58,7 +58,11 @@ The desktop workspace shows actual private IPv4 interface names, addresses and p
 
 The installed native version comes from Electron, not the website version. The app checks the fixed public GitHub latest-release endpoint on opening and on request (native checks cached for one minute). It offers only the matching Mac or Windows asset from this repository, never installs automatically, and sends no camera or credential data. Offline or incomplete-release checks report an error rather than claiming the app is current. Older installers need one manual reinstall to gain this capability.
 
-Run a new Desktop release workflow to publish v1.1.0; manual runs now use package.json's version so future native changes must bump that version. Publish the website changes separately.
+Run a new Desktop release workflow to publish the package.json version; manual runs use that version so future native changes must bump it. Publish the website changes separately.
+
+### RigRunner hardware bridge
+
+The desktop app shows **Pair with RigRunner** with a copyable token. Electron keeps this token in the app's private user-data folder so it survives restarts; a separately run terminal helper still creates a new token each time unless `PTZIP_TOKEN` is supplied. RigRunner uses the same `127.0.0.1:3344` companion and token for scanning, Panasonic preset recall (`POST /ptz`) and ATEM program/preview/cut/auto control (`POST /atem`). PTZ presets are limited to 1–100 and use the Panasonic AW CGI command with a three-second timeout. ATEM control uses the bundled `atem-connection` library, one persistent connection per switcher IP and automatic reconnection; no extra installation is needed in the packaged app. `/health` advertises `ptz-recall` and `atem` alongside `panasonic-network`.
 
 ### Remaining verification and signing
 

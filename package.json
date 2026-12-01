@@ -13,6 +13,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "desktop:dev": "PTZIP_URL=http://localhost:8080 electron electron/main.cjs",
+    "desktop:bundle-helper": "esbuild public/downloads/ptzip-helper.cjs --bundle --platform=node --target=node20 --format=cjs --alias:@julusian/freetype2=./electron/native/atem-font-stub.cjs --outfile=build/ptzip-helper.cjs && esbuild node_modules/atem-connection/dist/lib/atemSocketChild.js --bundle --platform=node --target=node20 --format=cjs --alias:@julusian/freetype2=./electron/native/atem-font-stub.cjs --outfile=build/atemSocketChild.js",
     "desktop:mac": "electron-builder --config electron-builder.yml --mac",
     "desktop:win": "electron-builder --config electron-builder.yml --win"
   },
@@ -53,6 +54,7 @@
     "@tanstack/react-router": "1.170.41",
     "@tanstack/react-start": "1.168.60",
     "@tanstack/router-plugin": "1.168.42",
+    "atem-connection": "^3.11.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
@@ -83,6 +85,7 @@
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^5.2.0",
+    "esbuild": "^0.28.2",
     "eslint": "^9.32.0",
     "eslint-config-prettier": "^10.1.1",
     "eslint-plugin-prettier": "^5.2.6",
@@ -97,7 +100,7 @@
     "vite": "8.1.5",
     "vitest": "^4.1.10"
   },
-  "version": "1.2.0",
+  "version": "1.3.0",
   "main": "electron/main.cjs",
   "productName": "ptzIP",
   "author": "FG <SCF Ltd>"
