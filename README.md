@@ -64,6 +64,12 @@ Run a new Desktop release workflow to publish the package.json version; manual r
 
 The desktop app shows **Pair with RigRunner** with a copyable token. Electron keeps this token in the app's private user-data folder so it survives restarts; a separately run terminal helper still creates a new token each time unless `PTZIP_TOKEN` is supplied. RigRunner uses the same `127.0.0.1:3344` companion and token for scanning, Panasonic preset recall (`POST /ptz`) and ATEM program/preview/cut/auto control (`POST /atem`). PTZ presets are limited to 1–100 and use the Panasonic AW CGI command with a three-second timeout. ATEM control uses the bundled `atem-connection` library, one persistent connection per switcher IP and automatic reconnection; no extra installation is needed in the packaged app. `/health` advertises `ptz-recall` and `atem` alongside `panasonic-network`.
 
+RigRunner control is optional; ptzIP never depends on it. Every route needs the pairing token and a private IPv4 device address, and replies `{ ok: true }` or `{ ok: false, error }`.
+
+- `POST /ptz` (Panasonic AW): `{ ip, preset }` recall, `{ op: "store", preset }`, `{ op: "move", pan, tilt }` and `{ op: "zoom", pos }` (speeds −49 to +49, 0 stops).
+- `POST /atem`: `program`, `preview`, `cut`, `auto`, `usk`, `style`, `next`, `dsk`, `dskTie`, `ftb`, `aux`, `supersource` (layouts `side-by-side`, `quad`, `pip`, or none to keep the desk's box positions), `mediaPlayer`, `audio` (gain in dB), `stream`, `record`.
+- `GET /capabilities` lists the ops per protocol and the helper version; `GET /atem/state?ip=` returns each M/E's program and preview, keys on air, fade to black, and stream/record state.
+
 ### Remaining verification and signing
 
 Camera Support lists implemented discovery methods, not certified models. Confirm each crew model with physical tests: Ethernet alone, Ethernet plus Wi-Fi, same range, Panasonic/Sony different range on the same switch, and password-protected browser controls. Save a scan report per case. No model is marked verified without this evidence.

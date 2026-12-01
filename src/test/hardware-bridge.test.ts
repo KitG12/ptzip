@@ -113,6 +113,146 @@ describe("RigRunner ATEM control", () => {
   });
 });
 
+describe("RigRunner Panasonic camera moves", () => {
+  const ip = "192.168.1.50";
+  it("maps pan and tilt speed around a centre of 50, with 0 meaning stop", () => {
+    expect(h.validatePtzRequest({ ip, op: "move", pan: 0, tilt: 0 }).sent).toBe("#PTS5050");
+    expect(h.validatePtzRequest({ ip, op: "move", pan: -49, tilt: 49 }).sent).toBe("#PTS0199");
+    expect(() => h.validatePtzRequest({ ip, op: "move", pan: 50, tilt: 0 })).toThrow("-49 to 49");
+    expect(() => h.validatePtzRequest({ ip, op: "move", pan: 0, tilt: -50 })).toThrow("-49 to 49");
+  });
+
+  it("maps zoom speed around a centre of 50, with 0 meaning stop", () => {
+    expect(h.validatePtzRequest({ ip, op: "zoom", pos: 0 }).sent).toBe("#Z50");
+    expect(h.validatePtzRequest({ ip, op: "zoom", pos: 49 }).sent).toBe("#Z99");
+    expect(h.validatePtzRequest({ ip, op: "zoom", pos: -49 }).sent).toBe("#Z01");
+    expect(() => h.validatePtzRequest({ ip, op: "zoom", pos: 50 })).toThrow("-49 to 49");
+  });
+
+  it("stores preset N counting from 1 and still recalls a bare preset", () => {
+    expect(h.validatePtzRequest({ ip, op: "store", preset: 1 }).sent).toBe("#M00");
+    expect(h.validatePtzRequest({ ip, op: "store", preset: 100 }).sent).toBe("#M99");
+    expect(() => h.validatePtzRequest({ ip, op: "store", preset: 101 })).toThrow("1 to 100");
+    expect(h.validatePtzRequest({ ip, protocol: "panasonic", preset: 3 }).sent).toBe("#R02");
+  });
+
+  it("refuses public addresses, other protocols and unknown ops", () => {
+    expect(() => h.validatePtzRequest({ ip: "8.8.8.8", op: "move", pan: 1, tilt: 1 })).toThrow("private IPv4");
+    expect(() => h.validatePtzRequest({ ip, protocol: "visca", preset: 1 })).toThrow("Panasonic AW");
+    expect(() => h.validatePtzRequest({ ip, op: "focus" })).toThrow("recall, move, zoom or store");
+  });
+});
+
+function recorder(state?: unknown) {
+  const calls: Array<[string, ...unknown[]]> = [];
+  const atem = new Proxy({ state } as Record<string, unknown>, {
+    get: (target, name: string) => name in target || name === "then" ? target[name] : async (...args: unknown[]) => { calls.push([name, ...args]); },
+  });
+  return { calls, getAtem: async () => atem };
+}
+
+const deskState = {
+  info: { productIdentifier: "ATEM Mini Pro" },
+  video: {
+    mixEffects: [{
+      index: 0, programInput: 2, previewInput: 3, transitionPosition: { inTransition: false },
+      fadeToBlack: { isFullyBlack: true, inTransition: false },
+      transitionProperties: { nextStyle: 1, nextSelection: [1, 2] },
+      upstreamKeyers: [{ onAir: true }],
+    }],
+    downstreamKeyers: [{ onAir: false, properties: { tie: true } }],
+    auxilliaries: [5],
+    superSources: [],
+  },
+  media: { players: [{}] },
+  fairlight: { inputs: { 1: { sources: { "-65280": {} } } } },
+  streaming: { status: { state: 4 } },
+};
+
+describe("RigRunner extended ATEM commands", () => {
+  const ip = "192.168.1.240";
+
+  it("sends each new command to the switcher", async () => {
+    const { calls, getAtem } = recorder();
+    const run = (body: object) => h.performAtem({ ip, ...body }, getAtem);
+    await run({ op: "usk", me: 1, key: 2, onAir: true });
+    await run({ op: "style", me: 0, style: "wipe", rate: 30 });
+    await run({ op: "next", me: 0, bkgd: true, keys: [false, true] });
+    await run({ op: "dsk", key: 1, onAir: false });
+    await run({ op: "dskTie", key: 0, tie: true });
+    await run({ op: "ftb" });
+    await run({ op: "aux", bus: 2, input: 7 });
+    await run({ op: "supersource", layout: "side-by-side", boxes: [1, 2] });
+    await run({ op: "mediaPlayer", player: 1, still: 0 });
+    await run({ op: "audio", input: 3, gain: -6, mix: "afv" });
+    await run({ op: "stream", on: true });
+    await expect(run({ op: "record", on: false })).resolves.toEqual({ ok: true });
+    expect(calls).toEqual([
+      ["setUpstreamKeyerOnAir", true, 1, 2],
+      ["setTransitionStyle", { nextStyle: 2 }, 0],
+      ["setWipeTransitionSettings", { rate: 30 }, 0],
+      ["setTransitionStyle", { nextSelection: [1, 4] }, 0],
+      ["setDownstreamKeyOnAir", false, 1],
+      ["setDownstreamKeyTie", true, 0],
+      ["fadeToBlack", 0],
+      ["setAuxSource", 7, 2],
+      ["setSuperSourceBoxSettings", { enabled: true, source: 1, x: -800, y: 0, size: 500 }, 0, 0],
+      ["setSuperSourceBoxSettings", { enabled: true, source: 2, x: 800, y: 0, size: 500 }, 1, 0],
+      ["setSuperSourceBoxSettings", { enabled: false }, 2, 0],
+      ["setSuperSourceBoxSettings", { enabled: false }, 3, 0],
+      ["setMediaPlayerSource", { sourceType: 1, stillIndex: 0 }, 1],
+      ["setClassicAudioMixerInputProps", 3, { gain: -6, mixOption: 2 }],
+      ["startStreaming"],
+      ["stopRecording"],
+    ]);
+  });
+
+  it("uses the Fairlight mixer when the switcher has one", async () => {
+    const { calls, getAtem } = recorder(deskState);
+    await h.performAtem({ ip, op: "audio", input: 1, gain: -6, mix: "on" }, getAtem);
+    expect(calls).toEqual([["setFairlightAudioMixerSourceProps", 1, "-65280", { faderGain: -600, mixOption: 2 }]]);
+  });
+
+  it("says when the model lacks a feature instead of sending the command", async () => {
+    const { calls, getAtem } = recorder(deskState);
+    await expect(h.performAtem({ ip, op: "cut", me: 1 }, getAtem)).rejects.toThrow("unsupported on this model");
+    await expect(h.performAtem({ ip, op: "supersource", boxes: [1] }, getAtem)).rejects.toThrow("unsupported on this model");
+    await expect(h.performAtem({ ip, op: "record", on: true }, getAtem)).rejects.toThrow("unsupported on this model");
+    expect(calls).toEqual([]);
+  });
+
+  it("rejects malformed commands", () => {
+    expect(() => h.validateAtemRequest({ ip, op: "usk", me: 0, key: 4, onAir: true })).toThrow("0 to 3");
+    expect(() => h.validateAtemRequest({ ip, op: "dsk", key: 0, onAir: "yes" })).toThrow("true or false");
+    expect(() => h.validateAtemRequest({ ip, op: "style", me: 0, style: "fade" })).toThrow("mix, dip, wipe, dve or sting");
+    expect(() => h.validateAtemRequest({ ip, op: "next", me: 0, bkgd: false, keys: [false] })).toThrow("background or at least one key");
+    expect(() => h.validateAtemRequest({ ip, op: "audio", input: 1, mix: "loud" })).toThrow("on, off or afv");
+    expect(() => h.validateAtemRequest({ ip: "8.8.8.8", op: "ftb" })).toThrow("private IPv4");
+  });
+
+  it("reports the live desk: program and preview, keys on air, fade to black, stream and record", async () => {
+    const { getAtem } = recorder(deskState);
+    const state = await h.atemState(ip, getAtem);
+    expect(state).toMatchObject({
+      ok: true, connected: true, model: "ATEM Mini Pro",
+      mixEffects: [{ me: 0, program: 2, preview: 3, keysOnAir: [true], fadeToBlack: { on: true }, style: "dip", next: { bkgd: true, keys: [true] } }],
+      dsk: [{ key: 0, onAir: false, tie: true }],
+      aux: [5],
+      stream: { supported: true, on: true, state: "streaming" },
+      record: { supported: false, on: false },
+    });
+    await expect(h.atemState("8.8.8.8", getAtem)).rejects.toThrow("private IPv4");
+  });
+
+  it("lists every op per protocol with the helper version matching the installer version", () => {
+    const pkg = req("../../package.json") as { version: string };
+    const caps = h.capabilities();
+    expect(caps.version).toBe(pkg.version);
+    expect(caps.protocols["panasonic-aw"]).toEqual(["recall", "move", "zoom", "store"]);
+    expect(caps.protocols.atem).toEqual(["program", "preview", "cut", "auto", "usk", "style", "next", "dsk", "dskTie", "ftb", "aux", "supersource", "mediaPlayer", "audio", "stream", "record"]);
+  });
+});
+
 describe("Companion refusal reasons", () => {
   const allowed = new Set(h.TRUSTED_ORIGINS as string[]);
   it("lets each trusted origin through on 127.0.0.1:3344", () => {
@@ -197,6 +337,26 @@ describe("RigRunner companion HTTP trust", () => {
     expect(body.refusals[0]).toMatchObject({
       reason: "origin", method: "POST", path: "/health", origin: "https://example.com", host: "127.0.0.1:3344", count: 2,
     });
+  });
+
+  function get(path: string, token = "rigrunner-test-token") {
+    return fetch(`http://127.0.0.1:3344${path}`, { headers: { Origin: "https://rig-runner.lovable.app", "X-Camera-Token": token } });
+  }
+
+  it("serves capabilities and desk state by GET only with the pairing token", async () => {
+    expect((await (await get("/capabilities")).json()).protocols.atem).toContain("supersource");
+    expect(await (await get("/capabilities", "wrong-token")).json()).toEqual({ error: "Invalid companion token." });
+    expect(await (await get("/atem/state?ip=8.8.8.8")).json()).toEqual({ ok: false, error: "ATEM IP must be a private IPv4 address." });
+    expect(await (await get("/scan")).json()).toEqual({ error: "POST required." });
+  });
+
+  it("answers a bad control command with ok false and the reason", async () => {
+    const response = await fetch("http://127.0.0.1:3344/ptz", {
+      method: "POST",
+      headers: { Origin: "https://rig-runner.lovable.app", "Content-Type": "application/json", "X-Camera-Token": "rigrunner-test-token" },
+      body: JSON.stringify({ ip: "8.8.8.8", op: "move", pan: 1, tilt: 1 }),
+    });
+    expect(await response.json()).toEqual({ ok: false, error: "Camera IP must be a private IPv4 address." });
   });
 
   it("still requires the pairing token in X-Camera-Token", async () => {

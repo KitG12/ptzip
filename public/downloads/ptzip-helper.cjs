@@ -228,26 +228,86 @@ function connectedNetworks(interfaces = os.networkInterfaces()) {
  return networks;
 }
 // RigRunner hardware control. These routes never participate in discovery or camera address editing.
+// HELPER_VERSION must equal the package version (pinned by a test) so RigRunner can tell installers apart.
+const HELPER_VERSION = '1.4.0';
 const PTZ_TIMEOUT_MS = 3000;
+const PTZ_OPS = ['recall','move','zoom','store'];
+const ATEM_OPS = ['program','preview','cut','auto','usk','style','next','dsk','dskTie','ftb','aux','supersource','mediaPlayer','audio','stream','record'];
+const whole = (v,min,max) => Number.isInteger(v) && v>=min && v<=max;
+const two = n => String(n).padStart(2,'0');
+// Panasonic AW HTTP control: #R recall, #M store, #PTS pan/tilt speed and #Z zoom speed (01-99, 50 is stop).
 function validatePtzRequest(data) {
  if(!data||!ipOK(data.ip))throw Error('Camera IP must be a private IPv4 address.');
- if(!Number.isInteger(data.preset)||data.preset<1||data.preset>100)throw Error('Preset must be a whole number from 1 to 100.');
- return {ip:data.ip,sent:'#R'+String(data.preset-1).padStart(2,'0')};
+ if(data.protocol!==undefined&&!(typeof data.protocol==='string'&&/^(panasonic|aw)/i.test(data.protocol)))throw Error('Unsupported camera protocol. ptzIP controls Panasonic AW cameras only.');
+ const op=data.op===undefined?'recall':data.op;
+ if(!PTZ_OPS.includes(op))throw Error('Camera op must be recall, move, zoom or store.');
+ if(op==='move'){
+  if(!whole(data.pan,-49,49)||!whole(data.tilt,-49,49))throw Error('Pan and tilt must be whole numbers from -49 to 49.');
+  return {ip:data.ip,op,sent:'#PTS'+two(50+data.pan)+two(50+data.tilt)};
+ }
+ if(op==='zoom'){
+  if(!whole(data.pos,-49,49))throw Error('Zoom must be a whole number from -49 to 49.');
+  return {ip:data.ip,op,sent:'#Z'+two(50+data.pos)};
+ }
+ if(!whole(data.preset,1,100))throw Error('Preset must be a whole number from 1 to 100.');
+ return {ip:data.ip,op,sent:(op==='store'?'#M':'#R')+two(data.preset-1)};
 }
 async function recallPtzPreset(data,fetcher=fetch) {
- const {ip,sent}=validatePtzRequest(data);
+ const {ip,op,sent}=validatePtzRequest(data);
  const url=`http://${ip}/cgi-bin/aw_ptz?cmd=${encodeURIComponent(sent)}&res=1`;
  let response;
  try{response=await fetcher(url,{signal:AbortSignal.timeout(PTZ_TIMEOUT_MS),redirect:'error'});}catch{throw Error(`Camera ${ip} did not answer within 3 seconds. Check its address and network.`);}
- if(!response.ok)throw Error(`Camera ${ip} refused preset recall (HTTP ${response.status}).`);
+ if(!response.ok)throw Error(`Camera ${ip} refused the ${op} command (HTTP ${response.status}).`);
  return {ok:true,sent};
 }
+const ATEM_STYLES = {mix:0,dip:1,wipe:2,dve:3,sting:4};
+// Positions in the switcher's own units: x and y in hundredths of a screen unit, size in thousandths.
+const SUPERSOURCE_LAYOUTS = {
+ 'side-by-side':[{x:-800,y:0,size:500},{x:800,y:0,size:500}],
+ quad:[{x:-800,y:450,size:500},{x:800,y:450,size:500},{x:-800,y:-450,size:500},{x:800,y:-450,size:500}],
+ pip:[{x:0,y:0,size:1000},{x:1000,y:-560,size:300}],
+};
 function validateAtemRequest(data) {
  if(!data||!ipOK(data.ip))throw Error('ATEM IP must be a private IPv4 address.');
- if(!['program','preview','cut','auto'].includes(data.op))throw Error('ATEM op must be program, preview, cut or auto.');
- if(!Number.isInteger(data.me)||data.me<0||data.me>3)throw Error('ATEM M/E must be a whole number from 0 to 3.');
- if((data.op==='program'||data.op==='preview')&&(!Number.isInteger(data.input)||data.input<0||data.input>10000))throw Error('ATEM input must be a whole number from 0 to 10000.');
- return {ip:data.ip,me:data.me,op:data.op,input:data.input};
+ const op=data.op,c={ip:data.ip,op};
+ if(!ATEM_OPS.includes(op))throw Error(`ATEM op must be program, preview, cut or auto, or one of ${ATEM_OPS.slice(4).join(', ')}.`);
+ const bool=(v,name)=>{if(typeof v!=='boolean')throw Error(`ATEM ${name} must be true or false.`);return v;};
+ const num=(v,min,max,name)=>{if(!whole(v,min,max))throw Error(`ATEM ${name} must be a whole number from ${min} to ${max}.`);return v;};
+ if(['program','preview','cut','auto','usk','style','next'].includes(op))c.me=num(data.me,0,3,'M/E');
+ if(op==='ftb')c.me=data.me===undefined?0:num(data.me,0,3,'M/E');
+ if(op==='program'||op==='preview'||op==='aux')c.input=num(data.input,0,10000,'input');
+ if(op==='usk'||op==='dsk'||op==='dskTie')c.key=num(data.key,0,3,'key');
+ if(op==='usk'||op==='dsk')c.onAir=bool(data.onAir,'onAir');
+ if(op==='dskTie')c.tie=bool(data.tie,'tie');
+ if(op==='style'){
+  if(!Object.hasOwn(ATEM_STYLES,data.style))throw Error('ATEM style must be mix, dip, wipe, dve or sting.');
+  c.style=data.style;if(data.rate!==undefined)c.rate=num(data.rate,1,250,'rate');
+ }
+ if(op==='next'){
+  c.bkgd=bool(data.bkgd,'bkgd');
+  if(!Array.isArray(data.keys)||data.keys.length>4)throw Error('ATEM keys must be a list of up to four true or false values.');
+  c.keys=data.keys.map(k=>bool(k,'keys'));
+  if(!c.bkgd&&!c.keys.includes(true))throw Error('ATEM next transition must include the background or at least one key.');
+ }
+ if(op==='aux')c.bus=num(data.bus,0,23,'bus');
+ if(op==='supersource'){
+  if(!Array.isArray(data.boxes)||data.boxes.length<1||data.boxes.length>4)throw Error('ATEM boxes must list one to four inputs.');
+  c.boxes=data.boxes.map(b=>num(b,0,10000,'box input'));
+  if(data.layout!==undefined&&data.layout!==null){
+   if(!Object.hasOwn(SUPERSOURCE_LAYOUTS,data.layout))throw Error(`ATEM layout must be ${Object.keys(SUPERSOURCE_LAYOUTS).join(', ')}, or left out to keep the box positions on the desk.`);
+   if(c.boxes.length>SUPERSOURCE_LAYOUTS[data.layout].length)throw Error(`ATEM layout ${data.layout} has ${SUPERSOURCE_LAYOUTS[data.layout].length} boxes.`);
+   c.layout=data.layout;
+  }
+ }
+ if(op==='mediaPlayer'){c.player=num(data.player,0,3,'player');c.still=num(data.still,0,99,'still');}
+ if(op==='audio'){
+  c.input=num(data.input,1,10000,'input');
+  if(data.gain!==undefined){if(typeof data.gain!=='number'||!(data.gain>=-100&&data.gain<=10))throw Error('ATEM gain must be a number of decibels from -100 to 10.');c.gain=data.gain;}
+  if(data.mix!==undefined){if(!['on','off','afv'].includes(data.mix))throw Error('ATEM mix must be on, off or afv.');c.mix=data.mix;}
+  if(c.gain===undefined&&c.mix===undefined)throw Error('ATEM audio needs a gain, a mix, or both.');
+ }
+ if(op==='stream'||op==='record')c.on=bool(data.on,'on');
+ return c;
 }
 // atem-connection retries dropped sockets itself. Keep one instance per IP and reuse it after every disconnect.
 function createAtemManager(Atem) {
@@ -266,11 +326,11 @@ function createAtemManager(Atem) {
   if(entry.connecting)return entry.connecting;
   entry.ip=ip;
   entry.connecting=new Promise((resolve,reject)=>{
-   const timer=setTimeout(()=>finish(Error(`ATEM ${ip} did not connect within 5 seconds. Check its address and network.`)),5000);
+   const timer=setTimeout(()=>finish(Error(`not connected: ATEM ${ip} did not answer within 5 seconds. Check its address and network.`)),5000);
    const onConnected=()=>finish();
    const finish=error=>{clearTimeout(timer);entry.atem.off('connected',onConnected);if(error)reject(error);else resolve(entry.atem);};
    entry.atem.once('connected',onConnected);
-   Promise.resolve(entry.atem.connect(ip)).catch(e=>finish(Error(`ATEM ${ip} could not connect: ${e&&e.message||e}`)));
+   Promise.resolve(entry.atem.connect(ip)).catch(e=>finish(Error(`not connected: ATEM ${ip} could not connect: ${e&&e.message||e}`)));
   }).finally(()=>{entry.connecting=null;});
   return entry.connecting;
  }
@@ -281,30 +341,106 @@ async function atemFor(ip) {
  if(!atemManager){let Atem;try{({Atem}=require('atem-connection'));}catch{throw Error('ATEM control is unavailable in this standalone helper. Use the ptzIP desktop app with bundled ATEM support.');}atemManager=createAtemManager(Atem);}
  return atemManager.atemFor(ip);
 }
+// The switcher's own state says what this model has; without state (not yet received) the command is sent as asked.
+async function runAtem(atem,c) {
+ const s=atem.state;
+ const need=(list,index,what)=>{if(s&&(!list||list[index]===undefined||list[index]===null)){const e=Error(`unsupported on this model: ${what}`);e.unsupported=true;throw e;}};
+ const me=s&&c.me!==undefined?s.video.mixEffects[c.me]:undefined;
+ if(c.me!==undefined)need(s&&s.video.mixEffects,c.me,`M/E ${c.me+1}`);
+ if(c.op==='program')return atem.changeProgramInput(c.input,c.me);
+ if(c.op==='preview')return atem.changePreviewInput(c.input,c.me);
+ if(c.op==='cut')return atem.cut(c.me);
+ if(c.op==='auto')return atem.autoTransition(c.me);
+ if(c.op==='ftb')return atem.fadeToBlack(c.me);
+ if(c.op==='usk'){need(me&&me.upstreamKeyers,c.key,`upstream key ${c.key+1}`);return atem.setUpstreamKeyerOnAir(c.onAir,c.me,c.key);}
+ if(c.op==='style'){
+  await atem.setTransitionStyle({nextStyle:ATEM_STYLES[c.style]},c.me);
+  if(c.rate===undefined)return;
+  if(c.style==='mix')return atem.setMixTransitionSettings({rate:c.rate},c.me);
+  if(c.style==='dip')return atem.setDipTransitionSettings({rate:c.rate},c.me);
+  if(c.style==='wipe')return atem.setWipeTransitionSettings({rate:c.rate},c.me);
+  if(c.style==='dve')return atem.setDVETransitionSettings({rate:c.rate},c.me);
+  return atem.setStingerTransitionSettings({mixRate:c.rate},c.me);
+ }
+ if(c.op==='next'){
+  c.keys.forEach((on,i)=>{if(on)need(me&&me.upstreamKeyers,i,`upstream key ${i+1}`);});
+  return atem.setTransitionStyle({nextSelection:[...(c.bkgd?[1]:[]),...c.keys.flatMap((on,i)=>on?[2<<i]:[])]},c.me);
+ }
+ if(c.op==='dsk'||c.op==='dskTie'){
+  need(s&&s.video.downstreamKeyers,c.key,`downstream key ${c.key+1}`);
+  return c.op==='dsk'?atem.setDownstreamKeyOnAir(c.onAir,c.key):atem.setDownstreamKeyTie(c.tie,c.key);
+ }
+ if(c.op==='aux'){need(s&&s.video.auxilliaries,c.bus,`aux ${c.bus+1}`);return atem.setAuxSource(c.input,c.bus);}
+ if(c.op==='supersource'){
+  need(s&&s.video.superSources,0,'SuperSource');
+  const layout=c.layout?SUPERSOURCE_LAYOUTS[c.layout]:null;
+  for(let i=0;i<c.boxes.length;i++)await atem.setSuperSourceBoxSettings({enabled:true,source:c.boxes[i],...(layout?layout[i]:{})},i,0);
+  if(layout)for(let i=c.boxes.length;i<4;i++)await atem.setSuperSourceBoxSettings({enabled:false},i,0);
+  return;
+ }
+ if(c.op==='mediaPlayer'){need(s&&s.media.players,c.player,`media player ${c.player+1}`);return atem.setMediaPlayerSource({sourceType:1,stillIndex:c.still},c.player);}
+ if(c.op==='audio'){
+  if(s&&s.fairlight){
+   need(s.fairlight.inputs,c.input,`audio input ${c.input}`);
+   const props={...(c.gain===undefined?{}:{faderGain:Math.round(c.gain*100)}),...(c.mix===undefined?{}:{mixOption:{off:1,on:2,afv:4}[c.mix]})};
+   for(const source of Object.keys(s.fairlight.inputs[c.input].sources||{}))await atem.setFairlightAudioMixerSourceProps(c.input,source,props);
+   return;
+  }
+  if(s&&!s.audio)need(null,0,'audio mixer');
+  if(s)need(s.audio.channels,c.input,`audio input ${c.input}`);
+  return atem.setClassicAudioMixerInputProps(c.input,{...(c.gain===undefined?{}:{gain:Math.max(-60,Math.min(6,c.gain))}),...(c.mix===undefined?{}:{mixOption:{off:0,on:1,afv:2}[c.mix]})});
+ }
+ if(c.op==='stream'){if(s&&!s.streaming)need(null,0,'streaming');return c.on?atem.startStreaming():atem.stopStreaming();}
+ if(s&&!s.recording)need(null,0,'recording');
+ return c.on?atem.startRecording():atem.stopRecording();
+}
 async function performAtem(data,getAtem=atemFor) {
  const command=validateAtemRequest(data),atem=await getAtem(command.ip);
- try {
-  if(command.op==='program')await atem.changeProgramInput(command.input,command.me);
-  else if(command.op==='preview')await atem.changePreviewInput(command.input,command.me);
-  else if(command.op==='cut')await atem.cut(command.me);
-  else await atem.autoTransition(command.me);
- }catch(e){throw Error(`ATEM ${command.ip} did not confirm ${command.op}: ${e&&e.message||e}`);}
+ try{await runAtem(atem,command);}catch(e){if(e&&e.unsupported)throw e;throw Error(`ATEM ${command.ip} did not confirm ${command.op}: ${e&&e.message||e}`);}
  return {ok:true};
 }
+// What the real desk is doing, read from the open connection. Nothing is sent to the switcher.
+function atemSnapshot(ip,state) {
+ if(!state)throw Error(`not connected: ATEM ${ip} has not reported its state yet.`);
+ const name=(names,status)=>status?names[status.state]||'unknown':null;
+ return {ok:true,ip,connected:true,model:String(state.info&&state.info.productIdentifier||''),
+  mixEffects:(state.video.mixEffects||[]).filter(Boolean).map(m=>({me:m.index,program:m.programInput,preview:m.previewInput,inTransition:!!(m.transitionPosition&&m.transitionPosition.inTransition),
+   keysOnAir:(m.upstreamKeyers||[]).map(k=>!!(k&&k.onAir)),fadeToBlack:{on:!!(m.fadeToBlack&&m.fadeToBlack.isFullyBlack),inTransition:!!(m.fadeToBlack&&m.fadeToBlack.inTransition)},
+   style:Object.keys(ATEM_STYLES).find(k=>ATEM_STYLES[k]===(m.transitionProperties&&m.transitionProperties.nextStyle))||null,
+   next:{bkgd:!!(m.transitionProperties&&m.transitionProperties.nextSelection.includes(1)),keys:(m.upstreamKeyers||[]).map((_,i)=>!!(m.transitionProperties&&m.transitionProperties.nextSelection.includes(2<<i)))}})),
+  dsk:(state.video.downstreamKeyers||[]).map((k,key)=>({key,onAir:!!(k&&k.onAir),tie:!!(k&&k.properties&&k.properties.tie)})),
+  aux:(state.video.auxilliaries||[]).map(v=>v===undefined?null:v),
+  stream:{supported:!!state.streaming,state:name({1:'idle',2:'connecting',4:'streaming',32:'stopping'},state.streaming&&state.streaming.status),on:!!(state.streaming&&state.streaming.status&&state.streaming.status.state===4)},
+  record:{supported:!!state.recording,state:name({0:'idle',1:'recording',128:'stopping'},state.recording&&state.recording.status),on:!!(state.recording&&state.recording.status&&state.recording.status.state===1)}};
+}
+async function atemState(ip,getAtem=atemFor) {
+ if(!ipOK(ip))throw Error('ATEM IP must be a private IPv4 address.');
+ return atemSnapshot(ip,(await getAtem(ip)).state);
+}
+function capabilities() {
+ return {ok:true,version:HELPER_VERSION,protocols:{'panasonic-aw':PTZ_OPS,atem:ATEM_OPS},
+  notes:{presets:'count from 1',indexes:'me, key, bus, player and still count from 0',gain:'decibels',rate:'frames',layouts:Object.keys(SUPERSOURCE_LAYOUTS)}};
+}
 let busy = false;
-if(require.main!==module){module.exports={udpSearch,pinnedSend,newDiag,panasonicRequest,parsePanasonic,panasonicValidate,panasonicLink,panasonicSetRequest,panasonicConfirm,parsePanasonicAck,panasonicApply,parseSony,SONY_ENQ,parseMdns,mdnsQuery,TRUSTED_ORIGINS,PTZ_TIMEOUT_MS,validatePtzRequest,recallPtzPreset,validateAtemRequest,createAtemManager,performAtem,refusalReason,noteRefusal};}else http.createServer(async(req,res)=>{
+if(require.main!==module){module.exports={udpSearch,pinnedSend,newDiag,panasonicRequest,parsePanasonic,panasonicValidate,panasonicLink,panasonicSetRequest,panasonicConfirm,parsePanasonicAck,panasonicApply,parseSony,SONY_ENQ,parseMdns,mdnsQuery,TRUSTED_ORIGINS,PTZ_TIMEOUT_MS,validatePtzRequest,recallPtzPreset,validateAtemRequest,createAtemManager,performAtem,atemSnapshot,atemState,capabilities,HELPER_VERSION,refusalReason,noteRefusal};}else http.createServer(async(req,res)=>{
  const origin=req.headers.origin;
  const refused=refusalReason(req.headers.host,origin);
  if(refused){noteRefusal(req,refused);res.writeHead(403,{'Content-Type':'text/plain','Cache-Control':'no-store'});res.end(`ptzIP refused this request (${refused}).`);return;}
- const headers={'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'Content-Type, X-Camera-Token','Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Private-Network':'true','Content-Type':'application/json','Cache-Control':'no-store'};
+ const headers={'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'Content-Type, X-Camera-Token','Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Private-Network':'true','Content-Type':'application/json','Cache-Control':'no-store'};
  if(req.method==='OPTIONS'){res.writeHead(204,headers);res.end();return;}
  res.writeHead(200,headers); const reply=x=>res.end(JSON.stringify(x));
  if(req.headers['x-camera-token']!==token){noteRefusal(req,req.headers['x-camera-token']?'token':'no-token');reply({error:'Invalid companion token.'});return;}
+ const control=async run=>{try{reply(await run());}catch(e){reply({ok:false,error:e.message});}};
+ if(req.method==='GET'){
+  const url=new URL(req.url,'http://127.0.0.1:3344');
+  if(url.pathname==='/capabilities'){reply(capabilities());return;}
+  if(url.pathname==='/atem/state'){await control(()=>atemState(url.searchParams.get('ip')));return;}
+ }
  if(req.method!=='POST'){noteRefusal(req,'method');reply({error:'POST required.'});return;}
  let raw=''; for await(const chunk of req){raw+=chunk;if(raw.length>4096){reply({error:'Request too large.'});return;}}
  let data;try{data=JSON.parse(raw);}catch{reply({error:'Invalid JSON.'});return;}
  try {
- if(req.url==='/health'){reply({connected:true,networks:connectedNetworks(),capabilities:['panasonic-network','ptz-recall','atem'],refusals});return;}
+ if(req.url==='/health'){reply({connected:true,networks:connectedNetworks(),version:HELPER_VERSION,capabilities:['panasonic-network','ptz-recall','ptz-control','atem','atem-state'],refusals});return;}
  if(req.url==='/ping'){if(!ipOK(data.ip)||!Number.isInteger(data.port)||data.port<1||data.port>65535)throw Error('Invalid private IPv4 address or port.');reply(await ping(data.ip,data.port));return;}
  if(req.url==='/scan'){
  if(busy)throw Error('A scan is already running.');
@@ -316,8 +452,8 @@ if(require.main!==module){module.exports={udpSearch,pinnedSend,newDiag,panasonic
  busy=true;try{const diagnostics={panasonic:newDiag(),sony:newDiag()};const [announced,...lists]=await Promise.all([onvif(),panasonic(diagnostics.panasonic),sony(diagnostics.sony),mdns()]);const rank=x=>x.protocol==='Panasonic EasyIP'?2:x.brand==='Panasonic'?1:0;const pana=lists.flat().sort((x,y)=>rank(x)-rank(y));const ips=target?targets:[...new Set([...targets,...announced.keys()])];const devices=[];let index=0;await Promise.all(Array.from({length:24},async()=>{while(index<ips.length){const ip=ips[index++];for(const p of ports){const c=await inspect(ip,p,announced.get(ip)||'');if(c){devices.push(c);break;}}}}));const panaRows=await Promise.all(pana.filter(p=>!target||targets.includes(p.ip)).map(announcedCamera));for(const c of panaRows){const i=devices.findIndex(d=>d.ip===c.ip);if(i>=0)devices[i]={...devices[i],...c,brand:devices[i].brand==='Panasonic'&&c.brand==='Sony'?'Panasonic':c.brand,latency:devices[i].latency,status:devices[i].status};else devices.push(c);}reply({devices,networks,diagnostics});}finally{busy=false;}return;}
  if(req.url==='/add'){if(!ipOK(data.ip)||!Number.isInteger(data.port)||data.port<1||data.port>65535)throw Error('Enter a private IPv4 address and valid port.');let c=await inspect(data.ip,data.port,'',true);const diagnostics={panasonic:newDiag(),sony:newDiag()};if(!c){const p=(await Promise.all([panasonic(diagnostics.panasonic),sony(diagnostics.sony),mdns()])).flat().filter(x=>x.ip===data.ip).sort((x,y)=>(y.protocol==='Panasonic EasyIP')-(x.protocol==='Panasonic EasyIP'))[0];if(p)c=await announcedCamera(p);}reply({devices:c?[c]:[],diagnostics});return;}
  if(req.url==='/panasonic/network'){if(busy)throw Error('Wait for the current scan to finish, then try again.');const want=panasonicValidate(data);busy=true;try{reply(await panasonicApply(want));}finally{busy=false;}return;}
- if(req.url==='/ptz'){reply(await recallPtzPreset(data));return;}
- if(req.url==='/atem'){reply(await performAtem(data));return;}
+ if(req.url==='/ptz'){await control(()=>recallPtzPreset(data));return;}
+ if(req.url==='/atem'){await control(()=>performAtem(data));return;}
  throw Error('Unsupported action.');
  }catch(e){reply({error:e.message,...(e.details?{details:e.details}:{})});}
 }).on('error',e=>{console.error(e.code==='EADDRINUSE'?'ptzIP companion could not start: another program is already using 127.0.0.1:3344. Quit any other ptzIP or RigRunner helper, then reopen ptzIP.':`ptzIP companion could not start: ${e.message}`);process.exit(e.code==='EADDRINUSE'?48:1);}).listen(3344,'127.0.0.1',()=>console.log(`ptzIP companion listening on 127.0.0.1:3344\nTrusted origins: ${[...allowedOrigins].join(', ')}\nPairing token (paste into ptzIP or RigRunner): ${token}\nDiscovery and TCP checks are read-only. Camera settings change only when you confirm a Panasonic address change in ptzIP. RigRunner can recall PTZ presets and control ATEM switchers.`));
