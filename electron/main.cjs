@@ -1,6 +1,6 @@
 // ptzIP desktop shell: loads the ptzIP web app and runs the discovery
 // companion natively (UDP/multicast ONVIF, HTTP identification, TCP checks) with automatic pairing.
-const { app, BrowserWindow, utilityProcess, shell, ipcMain } = require('electron');
+const { app, BrowserWindow, utilityProcess, shell, ipcMain, dialog } = require('electron');
 const { checkRelease } = require('./updates.cjs');
 const { pairingToken } = require('./pairing.cjs');
 const path = require('node:path');
@@ -29,6 +29,8 @@ function startHelper() {
   helper = utilityProcess.fork(fs.existsSync(bundled) ? bundled : source, [origin], {
     env: { ...process.env, PTZIP_TOKEN: token, ...(origin.startsWith('http://localhost') || origin.startsWith('http://127.0.0.1') ? { PTZIP_DEV_ORIGIN: '1' } : {}), ...(fs.existsSync(bcast) ? { PTZIP_BCAST: bcast } : {}) }, stdio: 'inherit',
   });
+  // Exit code 48: the helper found its port taken, so some other helper is answering RigRunner and ptzIP.
+  helper.on('exit', code => { if (code === 48) dialog.showErrorBox('ptzIP', 'Another program is already using ptzIP\'s local port (127.0.0.1:3344), so this app cannot answer scans or RigRunner.\n\nQuit any other ptzIP window and any helper running in Terminal, then reopen ptzIP.'); });
 }
 function createWindow() {
   const win = new BrowserWindow({

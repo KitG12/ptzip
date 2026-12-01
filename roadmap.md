@@ -44,3 +44,6 @@
 - [x] v1.3.0 Desktop release — published on GitHub (run 10, commit 161ebd8); Mac and Windows installers with the RigRunner bridge serve from releases/latest.
 - [x] Address change tells the crew whether the camera kept or changed its settings when it does not confirm, and logs details for support (v1.3.1).
 - [ ] Confirm a Panasonic address change on a physical AW-UE100 — waiting on a try within 20 minutes of camera power-on with the v1.3.1 installer.
+- [x] Companion logs each refused request (origin and host received) and the Pair with RigRunner panel shows the most recent ones; a taken port 3344 is reported at startup (v1.3.2).
+- [ ] v1.3.2 installers — building on GitHub; the v1.3.1 Mac build was cancelled because GitHub had no Mac runner available.
+- [ ] RigRunner 403 on Mac/Brave — the v1.3.0 installer's helper does trust RigRunner; cause to be read from the refusal panel in v1.3.2.

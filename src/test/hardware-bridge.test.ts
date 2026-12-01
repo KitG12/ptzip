@@ -113,6 +113,24 @@ describe("RigRunner ATEM control", () => {
   });
 });
 
+describe("Companion refusal reasons", () => {
+  const allowed = new Set(h.TRUSTED_ORIGINS as string[]);
+  it("lets each trusted origin through on 127.0.0.1:3344", () => {
+    for (const origin of allowed) expect(h.refusalReason("127.0.0.1:3344", origin, allowed)).toBe("");
+  });
+  it("names why a request is refused", () => {
+    expect(h.refusalReason("localhost:3344", "https://rig-runner.lovable.app", allowed)).toBe("host");
+    expect(h.refusalReason("127.0.0.1:3344", undefined, allowed)).toBe("no-origin");
+    expect(h.refusalReason("127.0.0.1:3344", "https://example.com", allowed)).toBe("origin");
+  });
+  it("keeps the five most recent refusals, newest first, without control characters", () => {
+    const list: Array<{ origin: string }> = [];
+    for (let i = 0; i < 7; i++) h.noteRefusal({ method: "POST", url: "/ptz", headers: { origin: `https://site${i}.example\n`, host: "127.0.0.1:3344" } }, "origin", list);
+    expect(list).toHaveLength(5);
+    expect(list[0]?.origin).toBe("https://site6.example?");
+  });
+});
+
 describe("RigRunner companion HTTP trust", () => {
   let child: ChildProcess | undefined;
 
@@ -170,6 +188,15 @@ describe("RigRunner companion HTTP trust", () => {
   it("blocks every other origin", async () => {
     expect((await post("https://example.com")).status).toBe(403);
     expect((await post("https://rig-runner.lovable.app.evil.example")).status).toBe(403);
+  });
+
+  it("reports a refused request with the origin and host it received, to trusted callers only", async () => {
+    await post("https://example.com");
+    await post("https://example.com");
+    const body = await (await post("https://rig-runner.lovable.app")).json();
+    expect(body.refusals[0]).toMatchObject({
+      reason: "origin", method: "POST", path: "/health", origin: "https://example.com", host: "127.0.0.1:3344", count: 2,
+    });
   });
 
   it("still requires the pairing token in X-Camera-Token", async () => {

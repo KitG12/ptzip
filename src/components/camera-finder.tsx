@@ -30,6 +30,7 @@ import { CameraInspector, CameraGlyph } from "@/components/camera-inspector";
 import { DesktopDownload } from "@/components/desktop-download";
 import { DesktopUpdates } from "@/components/desktop-updates";
 import { RigRunnerPairing } from "@/components/rigrunner-pairing";
+import { parseRefusals, type Refusal } from "@/lib/refusals";
 import { NetworkConnections } from "@/components/network-connections";
 import { CameraSupport } from "@/components/camera-support";
 import { outsideConnectedRanges } from "@/lib/connection-status";
@@ -121,6 +122,7 @@ export default function CameraFinder() {
   const [report, setReport] = useState("");
   const [scanSummary, setScanSummary] = useState<ScanSummary | null>(null);
   const [connections, setConnections] = useState<ScanNetwork[]>([]);
+  const [refusals, setRefusals] = useState<Refusal[]>([]);
   const [connectionBusy, setConnectionBusy] = useState(false);
   const [connectionError, setConnectionError] = useState("");
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -173,7 +175,7 @@ export default function CameraFinder() {
     if (!paired) return;
     setConnectionBusy(true);
     setConnectionError("");
-    try { const result = await companion("/health"); readConnections(result.networks); }
+    try { const result = await companion("/health"); readConnections(result.networks); setRefusals(parseRefusals(result.refusals)); }
     catch (error) { setConnectionError(error instanceof Error ? error.message : "Could not read connections."); }
     finally { setConnectionBusy(false); }
   }
@@ -448,6 +450,7 @@ export default function CameraFinder() {
     try {
       const health = await companion("/health");
       readConnections(health.networks);
+      setRefusals(parseRefusals(health.refusals));
       setPaired(true);
       setMode("local");
       setCameras([]);
@@ -586,7 +589,7 @@ export default function CameraFinder() {
       </div>
       <NetworkConnections networks={connections} paired={paired} scanning={scanning} manual={subnet} busy={connectionBusy} error={connectionError} onRefresh={() => void refreshConnections()} />
       <DesktopUpdates />
-      <RigRunnerPairing token={token} />
+      <RigRunnerPairing token={token} refusals={refusals} onRefresh={() => void refreshConnections()} />
       {targetError && (
         <p className="target-error form-error" role="alert">
           {targetError}

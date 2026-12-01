@@ -17,6 +17,23 @@ const allowedOrigins = new Set(TRUSTED_ORIGINS);
 const suppliedOrigin = process.argv[2];
 // Local development is opt-in; packaged apps never enable this exception.
 if (process.env.PTZIP_DEV_ORIGIN === '1' && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(suppliedOrigin || '')) allowedOrigins.add(suppliedOrigin);
+// Refused requests are logged and kept (newest first, repeats merged) so the app can show why a site was turned away.
+const refusals = [];
+const clip = v => typeof v === 'string' ? v.replace(/[^\x20-\x7e]/g, '?').slice(0, 160) : '';
+function refusalReason(host, origin, allowed = allowedOrigins) {
+ if (host !== '127.0.0.1:3344') return 'host';
+ if (!origin) return 'no-origin';
+ if (!allowed.has(origin)) return 'origin';
+ return '';
+}
+function noteRefusal(req, reason, list = refusals) {
+ const entry = { time: new Date().toISOString(), reason, method: clip(req.method), path: clip(req.url), origin: clip(req.headers.origin), host: clip(req.headers.host), count: 1 };
+ const last = list[0];
+ if (last && ['reason', 'method', 'path', 'origin', 'host'].every(k => last[k] === entry[k])) { last.time = entry.time; last.count++; return last; }
+ list.unshift(entry); if (list.length > 5) list.length = 5;
+ console.warn(`ptzIP companion refused ${entry.method} ${entry.path} (${reason}). Origin received: ${entry.origin || 'none'}. Host received: ${entry.host || 'none'}.`);
+ return entry;
+}
 const token = process.env.PTZIP_TOKEN || crypto.randomBytes(24).toString('hex');
 const ipOK = x => typeof x === 'string' && /^(\d{1,3}\.){3}\d{1,3}$/.test(x) && x.split('.').every(v => +v < 256) && (/^192\.168\./.test(x) || /^10\./.test(x) || /^172\.(1[6-9]|2\d|3[01])\./.test(x));
 function ping(ip, port) { return new Promise(resolve => { const started = performance.now(); const s = net.createConnection({host:ip,port}); s.setTimeout(650); let done = false; const end = open => { if(done)return; done=true; s.destroy(); resolve({open,latency: +(performance.now()-started).toFixed(1)}); }; s.on('connect',()=>end(true)); s.on('timeout',()=>end(false)); s.on('error',()=>end(false)); }); }
@@ -275,9 +292,10 @@ async function performAtem(data,getAtem=atemFor) {
  return {ok:true};
 }
 let busy = false;
-if(require.main!==module){module.exports={udpSearch,pinnedSend,newDiag,panasonicRequest,parsePanasonic,panasonicValidate,panasonicLink,panasonicSetRequest,panasonicConfirm,parsePanasonicAck,panasonicApply,parseSony,SONY_ENQ,parseMdns,mdnsQuery,TRUSTED_ORIGINS,PTZ_TIMEOUT_MS,validatePtzRequest,recallPtzPreset,validateAtemRequest,createAtemManager,performAtem};}else http.createServer(async(req,res)=>{
+if(require.main!==module){module.exports={udpSearch,pinnedSend,newDiag,panasonicRequest,parsePanasonic,panasonicValidate,panasonicLink,panasonicSetRequest,panasonicConfirm,parsePanasonicAck,panasonicApply,parseSony,SONY_ENQ,parseMdns,mdnsQuery,TRUSTED_ORIGINS,PTZ_TIMEOUT_MS,validatePtzRequest,recallPtzPreset,validateAtemRequest,createAtemManager,performAtem,refusalReason,noteRefusal};}else http.createServer(async(req,res)=>{
  const origin=req.headers.origin;
- if(req.headers.host!=='127.0.0.1:3344' || !allowedOrigins.has(origin)) {res.writeHead(403);res.end();return;}
+ const refused=refusalReason(req.headers.host,origin);
+ if(refused){noteRefusal(req,refused);res.writeHead(403,{'Content-Type':'text/plain','Cache-Control':'no-store'});res.end(`ptzIP refused this request (${refused}).`);return;}
  const headers={'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'Content-Type, X-Camera-Token','Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Private-Network':'true','Content-Type':'application/json','Cache-Control':'no-store'};
  if(req.method==='OPTIONS'){res.writeHead(204,headers);res.end();return;}
  res.writeHead(200,headers); const reply=x=>res.end(JSON.stringify(x));
@@ -286,7 +304,7 @@ if(require.main!==module){module.exports={udpSearch,pinnedSend,newDiag,panasonic
  let raw=''; for await(const chunk of req){raw+=chunk;if(raw.length>4096){reply({error:'Request too large.'});return;}}
  let data;try{data=JSON.parse(raw);}catch{reply({error:'Invalid JSON.'});return;}
  try {
- if(req.url==='/health'){reply({connected:true,networks:connectedNetworks(),capabilities:['panasonic-network','ptz-recall','atem']});return;}
+ if(req.url==='/health'){reply({connected:true,networks:connectedNetworks(),capabilities:['panasonic-network','ptz-recall','atem'],refusals});return;}
  if(req.url==='/ping'){if(!ipOK(data.ip)||!Number.isInteger(data.port)||data.port<1||data.port>65535)throw Error('Invalid private IPv4 address or port.');reply(await ping(data.ip,data.port));return;}
  if(req.url==='/scan'){
  if(busy)throw Error('A scan is already running.');
@@ -302,4 +320,4 @@ if(require.main!==module){module.exports={udpSearch,pinnedSend,newDiag,panasonic
  if(req.url==='/atem'){reply(await performAtem(data));return;}
  throw Error('Unsupported action.');
  }catch(e){reply({error:e.message,...(e.details?{details:e.details}:{})});}
-}).listen(3344,'127.0.0.1',()=>console.log(`ptzIP companion listening on 127.0.0.1:3344\nTrusted origins: ${[...allowedOrigins].join(', ')}\nPairing token (paste into ptzIP or RigRunner): ${token}\nDiscovery and TCP checks are read-only. Camera settings change only when you confirm a Panasonic address change in ptzIP. RigRunner can recall PTZ presets and control ATEM switchers.`));
+}).on('error',e=>{console.error(e.code==='EADDRINUSE'?'ptzIP companion could not start: another program is already using 127.0.0.1:3344. Quit any other ptzIP or RigRunner helper, then reopen ptzIP.':`ptzIP companion could not start: ${e.message}`);process.exit(e.code==='EADDRINUSE'?48:1);}).listen(3344,'127.0.0.1',()=>console.log(`ptzIP companion listening on 127.0.0.1:3344\nTrusted origins: ${[...allowedOrigins].join(', ')}\nPairing token (paste into ptzIP or RigRunner): ${token}\nDiscovery and TCP checks are read-only. Camera settings change only when you confirm a Panasonic address change in ptzIP. RigRunner can recall PTZ presets and control ATEM switchers.`));
