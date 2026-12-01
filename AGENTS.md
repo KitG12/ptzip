@@ -42,6 +42,7 @@ use the editor.
 - The web page is only a download page; the scanner UI renders solely inside the Electron shell (detected via the preload bridge), and the Demo Sandbox is not shown.
 - The Electron desktop shell loads the published web app and forks the same helper with an injected persistent token exposed via preload, so desktop users auto-pair; installers are built only in GitHub Actions (electron-builder), never in the Lovable build.
 - RigRunner shares the desktop helper on 127.0.0.1:3344 through a fixed ptzIP/RigRunner origin allowlist and X-Camera-Token. Bundle atem-connection into the installer helper; keep one reconnecting ATEM instance per IP and do not alter discovery or Panasonic address-edit routes when changing show control.
+- Installer packaging never ships or rebuilds node_modules (npmRebuild off, node_modules excluded): the helper is pre-bundled, and native add-on compiles break CI.
 - Native release checks use a main-frame, origin-restricted IPC call to a fixed GitHub endpoint and validated platform assets; no camera or credential data is sent, and checks never auto-install.
 - Read connected interface addresses from authenticated companion health responses, refresh while idle, and preserve multiple adapters sharing a subnet so crew can see actual connections.
 - Address-range badges compare camera addresses with actual interface prefixes, not bounded sweep prefixes; an unanswered web port alone is not evidence of a different subnet.
