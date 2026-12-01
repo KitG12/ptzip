@@ -42,3 +42,5 @@
 - [x] Test bridge rules, bundled PTZ/ATEM behaviour, existing scanning/address editing, and the pairing panel.
 - [x] Publish the v1.3.0 website and build new Mac and Windows installers.
 - [x] v1.3.0 Desktop release — published on GitHub (run 10, commit 161ebd8); Mac and Windows installers with the RigRunner bridge serve from releases/latest.
+- [x] Address change tells the crew whether the camera kept or changed its settings when it does not confirm, and logs details for support (v1.3.1).
+- [ ] Confirm a Panasonic address change on a physical AW-UE100 — waiting on a try within 20 minutes of camera power-on with the v1.3.1 installer.

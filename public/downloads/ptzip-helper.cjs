@@ -108,7 +108,7 @@ function panasonicSetRequest(want,srcMac,srcIp,echo={}){
 }
 function panasonicConfirm(mac,srcMac,srcIp){return panaSum([0,1,0,0,0,4,...macBytes(mac),...srcMac,...srcIp,0,2,...PANA_SIG,0,0,2,2,...Array(11).fill(0),0xff,0xff]);}
 function parsePanasonicAck(buf,mac){
- if(!Buffer.isBuffer(buf)||buf.length!==52||buf[0]!==0||buf[1]!==1||buf.readUInt16BE(4)!==3)return null;
+ if(!Buffer.isBuffer(buf)||buf.length<24||buf.length>128||buf[0]!==0||buf[1]!==1||buf.readUInt16BE(4)!==3)return null;
  if([...buf.subarray(6,12)].join()!==macBytes(mac).join())return null;
  return {srcMac:[...buf.subarray(12,18)],srcIp:[...buf.subarray(18,22)].join('.')};
 }
@@ -126,23 +126,31 @@ async function panasonicApply(want){
  const request=panasonicSetRequest(want,srcMac,srcIp,now.link.echo),confirm=panasonicConfirm(want.mac,srcMac,srcIp);
  const m=(row.netmask||'255.255.255.0').split('.').map(Number),bcast=srcIp.map((x,i)=>(x|(~m[i]&255))).join('.');
  const result=await new Promise(resolve=>{
-  const socks=[],timers=[];let acked=false,done=false,started=false,sender=null;
-  const finish=verified=>{if(done)return;done=true;timers.forEach(clearTimeout);for(const x of socks)try{x.close();}catch{}resolve({acknowledged:acked,verified:!!verified});};
+  const socks=[],timers=[],heard=[];let acked=false,done=false,started=false,sender=null,checking=false,last=null;
+  const finish=verified=>{if(done)return;done=true;timers.forEach(clearTimeout);for(const x of socks)try{x.close();}catch{}resolve({acknowledged:acked,verified:!!verified,last,heard});};
   const bin=process.env.PTZIP_BCAST;
   const send=p=>{if(bin)pinnedSend(bin,row.name,10669,10670,p);if(sender)for(const dest of new Set(['255.255.255.255',bcast]))try{sender.send(p,10670,dest,()=>{});}catch{}};
   const later=(ms,fn)=>timers.push(setTimeout(fn,ms));
-  const start=()=>{if(started)return;started=true;for(const t of [0,700,1400])later(t,()=>{if(!acked)send(request);});later(3500,()=>{if(!acked)finish(false);});};
+  const start=()=>{if(started)return;started=true;for(const t of [0,700,1400])later(t,()=>{if(!acked)send(request);});// No acknowledgement: ask the camera what it has now, so the result is known either way.
+   for(const t of [3500,5000])later(t,()=>{if(!acked){checking=true;send(discovery(row));}});later(7500,()=>{if(!acked)finish(false);});};
   const onMsg=b=>{
-   if(!acked){if(parsePanasonicAck(b,want.mac)){acked=true;for(const t of [0,250,500])later(t,()=>send(confirm));for(const t of [1500,3500,5500])later(t,()=>send(discovery(row)));later(8000,()=>finish(false));}return;}
-   const c=parsePanasonic(b),l=panasonicLink(b);if(c&&l&&l.mac.join()===target&&same(c))finish(true);
+   if(!acked&&parsePanasonicAck(b,want.mac)){acked=true;for(const t of [0,250,500])later(t,()=>send(confirm));for(const t of [1500,3500,5500])later(t,()=>send(discovery(row)));later(8000,()=>finish(false));return;}
+   if(!Buffer.isBuffer(b)||b.length<12||b[0]!==0||b[1]!==1||[...b.subarray(6,12)].join()!==target)return;
+   const type=b.readUInt16BE(4),c=parsePanasonic(b);
+   if(![1,2,3,4,0x0e].includes(type)){if(heard.length<3)heard.push(`type ${type}: ${b.subarray(0,64).toString('hex')}`);return;}
+   if(!c||(!acked&&!checking))return;
+   if(same(c))finish(true);else last=c;
   };
   const open=(port,addr,fallback,ready)=>{const x=dgram.createSocket({type:'udp4',reuseAddr:true});socks.push(x);let bound=false;
    x.on('error',()=>{if(!bound&&fallback)open(0,addr,false,ready);else if(!bound&&ready)start();});x.on('message',onMsg);
    try{x.bind(port,addr,()=>{bound=true;try{x.setBroadcast(true);}catch{}if(ready)ready(x);});}catch{if(ready)start();}};
   open(10669,'0.0.0.0',false,null);open(10669,row.address,true,x=>{sender=x;start();});
  });
- if(!result.acknowledged)throw Error('The camera did not confirm the change, so ptzIP cannot tell whether it was applied. '+PANA_WINDOW);
- return {...result,previous:now.ip,ip:want.ip};
+ if(!result.acknowledged&&!result.verified){
+  const e=Error((result.last?`The camera did not accept the change and still reports ${result.last.ip}. `:'The camera did not confirm the change and has stopped answering, so ptzIP cannot tell whether it was applied. Run Scan Network to check. ')+PANA_WINDOW);
+  e.details=`${now.model||'Panasonic'} ${want.mac} at ${now.ip}, asked for ${want.ip}/${want.cidr} through ${row.name} ${row.address}; ${result.last?'camera kept its settings':'no answer after the request'}; other replies: ${result.heard.join(' | ')||'none'}`;
+  throw e;}
+ return {acknowledged:result.acknowledged,verified:result.verified,previous:now.ip,ip:want.ip};
 }
 async function announcedCamera(p) {
  const r=await ping(p.ip,p.port);
@@ -293,5 +301,5 @@ if(require.main!==module){module.exports={udpSearch,pinnedSend,newDiag,panasonic
  if(req.url==='/ptz'){reply(await recallPtzPreset(data));return;}
  if(req.url==='/atem'){reply(await performAtem(data));return;}
  throw Error('Unsupported action.');
- }catch(e){reply({error:e.message});}
+ }catch(e){reply({error:e.message,...(e.details?{details:e.details}:{})});}
 }).listen(3344,'127.0.0.1',()=>console.log(`ptzIP companion listening on 127.0.0.1:3344\nTrusted origins: ${[...allowedOrigins].join(', ')}\nPairing token (paste into ptzIP or RigRunner): ${token}\nDiscovery and TCP checks are read-only. Camera settings change only when you confirm a Panasonic address change in ptzIP. RigRunner can recall PTZ presets and control ATEM switchers.`));

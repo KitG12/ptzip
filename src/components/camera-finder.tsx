@@ -161,7 +161,7 @@ export default function CameraFinder() {
     const result = await r.json();
     if (result.error) {
       if (result.error === "Invalid companion token.") setPaired(false);
-      throw Error(result.error);
+      throw Object.assign(Error(result.error), { details: typeof result.details === "string" ? result.details : "" });
     }
     return result;
   }
@@ -974,6 +974,8 @@ export default function CameraFinder() {
                     ? "This ptzIP desktop app is too old to change camera addresses. Install the latest version from the download page."
                     : message;
                   log(`${c.name}: ${shown}`, "error");
+                  const details = (e as { details?: string } | null)?.details;
+                  if (details) log(`Details for support: ${details}`);
                   throw Error(shown);
                 }
                 setCameras((cs) => cs.map((x) => (x.id === c.id ? { ...x, ...next, name: x.name, securePort: x.securePort } : x)));

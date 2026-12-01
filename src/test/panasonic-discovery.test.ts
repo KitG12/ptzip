@@ -96,6 +96,8 @@ describe('Panasonic address change', () => {
     const ack = Buffer.from('000100000003a8137476a86b001c424bbbf80a010035000120111e11231f1e1913000002020000000000000000000000ffff0848', 'hex');
     expect(h.parsePanasonicAck(ack, want.mac)).toMatchObject({ srcIp: '10.1.0.53' });
     expect(h.parsePanasonicAck(ack, 'A8:13:74:76:A8:6C')).toBeNull();
+    // Newer models may pad the acknowledgement; its type and camera ID are what identify it.
+    expect(h.parsePanasonicAck(Buffer.concat([ack, Buffer.alloc(8)]), want.mac)).toMatchObject({ srcIp: '10.1.0.53' });
     expect(h.panasonicConfirm(want.mac, pcMac, pcIp).toString('hex')).toBe('000100000004a8137476a86b001c424bbbf80a010035000220111e11231f1e1913000002020000000000000000000000ffff084a');
   });
   it('refuses unsafe changes before anything is sent', () => {
@@ -109,7 +111,7 @@ describe('Panasonic address change', () => {
 describe('Panasonic address change exchange', () => {
   const camMac = [0x20, 0xc6, 0xeb, 0xef, 0x6d, 0xca];
   // Stand-in camera following the recorded exchange: announce, acknowledge a change, apply it once confirmed.
-  function fakeCamera(acknowledges: boolean) {
+  function fakeCamera(acknowledges: boolean, silentApply = false) {
     const state = { ip: [192, 168, 1, 147], gateway: [192, 168, 1, 1], confirmed: false };
     let pending: { ip: number[]; gateway: number[] } | null = null;
     const cam = dgram.createSocket({ type: 'udp4', reuseAddr: true });
@@ -124,6 +126,7 @@ describe('Panasonic address change exchange', () => {
         pending = { ip: [...b.subarray(62, 66)], gateway: [...b.subarray(78, 82)] };
         out([...b.subarray(0, 2), 0, 0, 0, 3, ...b.subarray(6, 48), 0xff, 0xff, 0, 0]);
       }
+      if (type === 2 && silentApply && [...b.subarray(6, 12)].join() === camMac.join()) Object.assign(state, { ip: [...b.subarray(62, 66)], gateway: [...b.subarray(78, 82)] });
       if (type === 4 && pending) { Object.assign(state, pending, { confirmed: true }); pending = null; }
     });
     return { state, close: () => cam.close(), ready: new Promise<void>(r => cam.bind(10670, () => r())) };
@@ -139,8 +142,16 @@ describe('Panasonic address change exchange', () => {
   it('reports a failure when the camera does not confirm', async () => {
     const cam = fakeCamera(false); await cam.ready;
     try {
-      await expect(h.panasonicApply(want)).rejects.toThrow('did not confirm');
+      const failure = await h.panasonicApply(want).catch((e: Error & { details?: string }) => e);
+      expect(failure.message).toContain('did not accept the change and still reports 192.168.1.147');
+      expect(failure.details).toContain('camera kept its settings');
       expect(cam.state.ip).toEqual([192, 168, 1, 147]);
+    } finally { cam.close(); }
+  }, 20000);
+  it('reports success when the camera applies the change without acknowledging it', async () => {
+    const cam = fakeCamera(false, true); await cam.ready;
+    try {
+      expect(await h.panasonicApply(want)).toMatchObject({ acknowledged: false, verified: true, ip: '192.168.10.20' });
     } finally { cam.close(); }
   }, 20000);
   it('sends nothing when the camera cannot be found first', async () => {
