@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { demoCameras, validateChange, networkSchema, mask } from "@/lib/cameras";
+import { liveChangeBlocker } from "@/components/camera-inspector";
 describe("Camera network rules", () => {
   const ptz = demoCameras[2];
   const cinema = demoCameras[0];
@@ -27,5 +28,17 @@ describe("Camera network rules", () => {
     expect(() => validateChange(ptz, { ...ptz, ip: "192.168.1.255" }, demoCameras)).toThrow(
       "broadcast",
     );
+  });
+});
+describe("Real camera address changes", () => {
+  const found = { ...demoCameras[2]!, source: "local" as const, protocol: "Panasonic EasyIP" };
+  it("allows a Panasonic camera found by Panasonic's setup search", () => {
+    expect(liveChangeBlocker(found, true)).toBe("");
+  });
+  it("blocks other brands", () => {
+    expect(liveChangeBlocker({ ...found, brand: "Sony" }, true)).toContain("Panasonic cameras only");
+  });
+  it("blocks a Panasonic camera whose current settings were not read", () => {
+    expect(liveChangeBlocker({ ...found, protocol: "HTTP discovery", mac: "Not reported" }, true)).toContain("cannot be read safely");
   });
 });

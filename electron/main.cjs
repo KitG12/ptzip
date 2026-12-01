@@ -1,4 +1,4 @@
-// ptzIP desktop shell: loads the ptzIP web app and runs the read-only discovery
+// ptzIP desktop shell: loads the ptzIP web app and runs the discovery
 // companion natively (UDP/multicast ONVIF, HTTP identification, TCP checks) with automatic pairing.
 const { app, BrowserWindow, utilityProcess, shell, ipcMain } = require('electron');
 const { checkRelease } = require('./updates.cjs');

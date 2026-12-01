@@ -1,4 +1,5 @@
 // ptzIP local companion. Requires Node.js 20+. No dependencies.
+// Discovery is read-only. The only action that changes a camera is the Panasonic address change (/panasonic/network).
 // Run: node ptzip-helper.cjs https://YOUR-PUBLISHED-APP.lovable.app
 const http = require('node:http');
 const net = require('node:net');
@@ -61,6 +62,80 @@ function udpSearch({listenPort,destPort,packet,parse,key,d,note}){return new Pro
 });}
 function panasonic(d=newDiag()){return udpSearch({listenPort:10669,destPort:10670,d,note:'quit Panasonic EasyIP while scanning',key:c=>c.mac,parse:b=>parsePanasonic(b),
  packet:r=>panasonicRequest((r.mac||'00:00:00:00:00:00').split(':').map(x=>parseInt(x,16)||0),r.address.split('.').map(Number))});}
+// Panasonic EasyIP-compatible address change: the companion's only write path. It follows the recorded exchange
+// request (type 2 → UDP 10670), camera acknowledgement (type 3 on UDP 10669), confirmation (type 4), then the camera announces its new settings.
+const PANA_SIG=[0x20,0x11,0x1e,0x11,0x23,0x1f,0x1e,0x19,0x13];
+const panaSum=b=>{const s=(b.reduce((a,x)=>a+x,0)+1)&0xffff;return Buffer.from([...b,s>>8,s&255]);};
+const macBytes=m=>String(m||'').split(/[:-]/).map(x=>parseInt(x,16));
+const ipBytes=ip=>String(ip).split('.').map(Number);
+const maskBytes=cidr=>[0,1,2,3].map(i=>256-2**(8-Math.max(0,Math.min(8,cidr-i*8))));
+const ip4OK=x=>typeof x==='string'&&/^(\d{1,3}\.){3}\d{1,3}$/.test(x)&&x.split('.').every(v=>+v<256);
+// Checks a requested address change before anything is sent. Only private unicast IPv4 addresses are accepted.
+function panasonicValidate(data){
+ const mac=String(data&&data.mac||'').toUpperCase().replace(/-/g,':');
+ if(!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(mac)||/^(00:){5}00$|^(FF:){5}FF$/.test(mac))throw Error('This camera has no hardware ID (MAC) to address the change to.');
+ const {ip,cidr,gateway,dns1,dns2,port}=data;
+ if(!ipOK(ip))throw Error('Enter a private IPv4 address for the camera.');
+ if(!Number.isInteger(cidr)||cidr<1||cidr>30)throw Error('Choose a subnet mask between /1 and /30.');
+ if(!Number.isInteger(port)||port<1||port>65535)throw Error('Choose a port between 1 and 65535.');
+ if(![gateway,dns1,dns2].every(ip4OK))throw Error('Gateway and DNS must be IPv4 addresses.');
+ const n=v=>v.split('.').reduce((a,x)=>a*256+Number(x),0),size=2**(32-cidr),host=n(ip)%size;
+ if(host===0||host===size-1)throw Error('Network and broadcast addresses cannot be assigned to a camera.');
+ if(gateway!=='0.0.0.0'&&Math.floor(n(gateway)/size)!==Math.floor(n(ip)/size))throw Error('Gateway must be on the camera’s subnet.');
+ return {mac,ip,cidr,gateway,dns1,dns2,port};
+}
+// Reads who a camera announcement answers (our adapter) and the fields ptzIP sends back unchanged.
+function panasonicLink(buf){
+ if(!Buffer.isBuffer(buf)||buf.length<62||buf[0]!==0||buf[1]!==1)return null;
+ const echo={};for(let c=58;c+4<=buf.length;){const id=buf.readUInt16BE(c),len=buf.readUInt16BE(c+2);if(id===0xffff||c+4+len>buf.length)break;if([0x40,0x41,0x42,0xa6].includes(id))echo[id]=[...buf.subarray(c+4,c+4+len)];c+=4+len;}
+ return {type:buf.readUInt16BE(4),mac:[...buf.subarray(6,12)],srcMac:[...buf.subarray(12,18)],srcIp:[...buf.subarray(18,22)].join('.'),echo};
+}
+function panasonicSetRequest(want,srcMac,srcIp,echo={}){
+ const mac=macBytes(want.mac),ip=ipBytes(want.ip),mask=maskBytes(want.cidr),gw=ipBytes(want.gateway),dns=[...ipBytes(want.dns1),...ipBytes(want.dns2)],port=[want.port>>8,want.port&255];
+ const tlv=(id,v)=>[0,id,v.length>>8,v.length&255,...v];
+ const local6=[0xfe,0x80,0,0,0,0,0,0,mac[0]^2,mac[1],mac[2],0xff,0xfe,mac[3],mac[4],mac[5]];
+ const body=[...tlv(0x20,ip),...tlv(0x21,mask),...tlv(0x22,gw),...tlv(0x23,dns),...tlv(0x25,port),...tlv(0x40,echo[0x40]||local6),...tlv(0x41,echo[0x41]||Array(16).fill(0)),...tlv(0x42,echo[0x42]||Array(32).fill(0)),...tlv(0x44,port),...tlv(0xa0,ip),...tlv(0xa1,mask),...tlv(0xa2,gw),...tlv(0xa3,dns),...tlv(0xa6,echo[0xa6]||[0x92]),0xff,0xff];
+ const len=body.length+8;
+ return panaSum([0,1,len>>8,len&255,0,2,...mac,...srcMac,...srcIp,0,1,...PANA_SIG,0,0,2,2,...Array(14).fill(0),1,3,0,1,0,1,0,...body]);
+}
+function panasonicConfirm(mac,srcMac,srcIp){return panaSum([0,1,0,0,0,4,...macBytes(mac),...srcMac,...srcIp,0,2,...PANA_SIG,0,0,2,2,...Array(11).fill(0),0xff,0xff]);}
+function parsePanasonicAck(buf,mac){
+ if(!Buffer.isBuffer(buf)||buf.length!==52||buf[0]!==0||buf[1]!==1||buf.readUInt16BE(4)!==3)return null;
+ if([...buf.subarray(6,12)].join()!==macBytes(mac).join())return null;
+ return {srcMac:[...buf.subarray(12,18)],srcIp:[...buf.subarray(18,22)].join('.')};
+}
+const PANA_WINDOW='Panasonic cameras accept address changes for about 20 minutes after power-on unless the camera is set to allow them at any time. Restart the camera, quit Panasonic EasyIP, and try again.';
+async function panasonicApply(want){
+ const rows=ifaceRows(),target=macBytes(want.mac).join();
+ const discovery=r=>panasonicRequest((r.mac||'00:00:00:00:00:00').split(':').map(x=>parseInt(x,16)||0),ipBytes(r.address));
+ const seen=await udpSearch({listenPort:10669,destPort:10670,d:newDiag(),key:c=>c.link.srcIp,packet:discovery,
+  parse:b=>{const c=parsePanasonic(b),l=panasonicLink(b);return c&&l&&l.type===0x0e&&l.mac.join()===target?{...c,link:l}:null;}});
+ const hit=seen.map(c=>({now:c,row:rows.find(r=>r.address===c.link.srcIp)})).find(x=>x.row);
+ if(!hit)throw Error('This camera did not answer Panasonic’s setup search, so nothing was sent. '+PANA_WINDOW);
+ const {now,row}=hit,same=c=>c.ip===want.ip&&c.cidr===want.cidr&&c.gateway===want.gateway&&c.port===want.port;
+ if(same(now)&&now.dns1===want.dns1&&now.dns2===want.dns2)throw Error('The camera already has these settings.');
+ const srcMac=macBytes(row.mac),srcIp=ipBytes(row.address);
+ const request=panasonicSetRequest(want,srcMac,srcIp,now.link.echo),confirm=panasonicConfirm(want.mac,srcMac,srcIp);
+ const m=(row.netmask||'255.255.255.0').split('.').map(Number),bcast=srcIp.map((x,i)=>(x|(~m[i]&255))).join('.');
+ const result=await new Promise(resolve=>{
+  const socks=[],timers=[];let acked=false,done=false,started=false,sender=null;
+  const finish=verified=>{if(done)return;done=true;timers.forEach(clearTimeout);for(const x of socks)try{x.close();}catch{}resolve({acknowledged:acked,verified:!!verified});};
+  const bin=process.env.PTZIP_BCAST;
+  const send=p=>{if(bin)pinnedSend(bin,row.name,10669,10670,p);if(sender)for(const dest of new Set(['255.255.255.255',bcast]))try{sender.send(p,10670,dest,()=>{});}catch{}};
+  const later=(ms,fn)=>timers.push(setTimeout(fn,ms));
+  const start=()=>{if(started)return;started=true;for(const t of [0,700,1400])later(t,()=>{if(!acked)send(request);});later(3500,()=>{if(!acked)finish(false);});};
+  const onMsg=b=>{
+   if(!acked){if(parsePanasonicAck(b,want.mac)){acked=true;for(const t of [0,250,500])later(t,()=>send(confirm));for(const t of [1500,3500,5500])later(t,()=>send(discovery(row)));later(8000,()=>finish(false));}return;}
+   const c=parsePanasonic(b),l=panasonicLink(b);if(c&&l&&l.mac.join()===target&&same(c))finish(true);
+  };
+  const open=(port,addr,fallback,ready)=>{const x=dgram.createSocket({type:'udp4',reuseAddr:true});socks.push(x);let bound=false;
+   x.on('error',()=>{if(!bound&&fallback)open(0,addr,false,ready);else if(!bound&&ready)start();});x.on('message',onMsg);
+   try{x.bind(port,addr,()=>{bound=true;try{x.setBroadcast(true);}catch{}if(ready)ready(x);});}catch{if(ready)start();}};
+  open(10669,'0.0.0.0',false,null);open(10669,row.address,true,x=>{sender=x;start();});
+ });
+ if(!result.acknowledged)throw Error('The camera did not confirm the change, so ptzIP cannot tell whether it was applied. '+PANA_WINDOW);
+ return {...result,previous:now.ip,ip:want.ip};
+}
 async function announcedCamera(p) {
  const r=await ping(p.ip,p.port);
  return {id:`local-${p.ip}`,type:p.brand==='Blackmagic'&&!/studio/i.test(p.model)?'Cinema':'PTZ',brand:p.brand,model:p.model,name:p.name||p.model,ip:p.ip,port:p.port,securePort:443,mac:p.mac,serial:'Not reported',firmware:p.firmware||'Not reported',protocol:p.protocol,latency:r.latency,status:r.open?'Online':'Subnet Mismatch',source:'local',cidr:p.cidr,gateway:p.gateway,dns1:p.dns1,dns2:p.dns2};
@@ -120,7 +195,7 @@ function connectedNetworks(interfaces = os.networkInterfaces()) {
  return networks;
 }
 let busy = false;
-if(require.main!==module){module.exports={udpSearch,pinnedSend,newDiag,panasonicRequest,parsePanasonic,parseSony,SONY_ENQ,parseMdns,mdnsQuery};}else http.createServer(async(req,res)=>{
+if(require.main!==module){module.exports={udpSearch,pinnedSend,newDiag,panasonicRequest,parsePanasonic,panasonicValidate,panasonicLink,panasonicSetRequest,panasonicConfirm,parsePanasonicAck,panasonicApply,parseSony,SONY_ENQ,parseMdns,mdnsQuery};}else http.createServer(async(req,res)=>{
  const origin=req.headers.origin;
  if(req.headers.host!=='127.0.0.1:3344' || origin!==allowedOrigin) {res.writeHead(403);res.end();return;}
  const headers={'Access-Control-Allow-Origin':allowedOrigin,'Access-Control-Allow-Headers':'Content-Type, X-Camera-Token','Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Private-Network':'true','Content-Type':'application/json','Cache-Control':'no-store'};
@@ -131,7 +206,7 @@ if(require.main!==module){module.exports={udpSearch,pinnedSend,newDiag,panasonic
  let raw=''; for await(const chunk of req){raw+=chunk;if(raw.length>4096){reply({error:'Request too large.'});return;}}
  let data;try{data=JSON.parse(raw);}catch{reply({error:'Invalid JSON.'});return;}
  try {
- if(req.url==='/health'){reply({connected:true,networks:connectedNetworks()});return;}
+ if(req.url==='/health'){reply({connected:true,networks:connectedNetworks(),capabilities:['panasonic-network']});return;}
  if(req.url==='/ping'){if(!ipOK(data.ip)||!Number.isInteger(data.port)||data.port<1||data.port>65535)throw Error('Invalid private IPv4 address or port.');reply(await ping(data.ip,data.port));return;}
  if(req.url==='/scan'){
  if(busy)throw Error('A scan is already running.');
@@ -142,6 +217,7 @@ if(require.main!==module){module.exports={udpSearch,pinnedSend,newDiag,panasonic
  const ports=data.ports||[80,443];if(!Array.isArray(ports)||ports.length<1||ports.length>16||ports.some(p=>!Number.isInteger(p)||p<1||p>65535))throw Error('Choose up to 16 valid ports.');
  busy=true;try{const diagnostics={panasonic:newDiag(),sony:newDiag()};const [announced,...lists]=await Promise.all([onvif(),panasonic(diagnostics.panasonic),sony(diagnostics.sony),mdns()]);const rank=x=>x.protocol==='Panasonic EasyIP'?2:x.brand==='Panasonic'?1:0;const pana=lists.flat().sort((x,y)=>rank(x)-rank(y));const ips=target?targets:[...new Set([...targets,...announced.keys()])];const devices=[];let index=0;await Promise.all(Array.from({length:24},async()=>{while(index<ips.length){const ip=ips[index++];for(const p of ports){const c=await inspect(ip,p,announced.get(ip)||'');if(c){devices.push(c);break;}}}}));const panaRows=await Promise.all(pana.filter(p=>!target||targets.includes(p.ip)).map(announcedCamera));for(const c of panaRows){const i=devices.findIndex(d=>d.ip===c.ip);if(i>=0)devices[i]={...devices[i],...c,brand:devices[i].brand==='Panasonic'&&c.brand==='Sony'?'Panasonic':c.brand,latency:devices[i].latency,status:devices[i].status};else devices.push(c);}reply({devices,networks,diagnostics});}finally{busy=false;}return;}
  if(req.url==='/add'){if(!ipOK(data.ip)||!Number.isInteger(data.port)||data.port<1||data.port>65535)throw Error('Enter a private IPv4 address and valid port.');let c=await inspect(data.ip,data.port,'',true);const diagnostics={panasonic:newDiag(),sony:newDiag()};if(!c){const p=(await Promise.all([panasonic(diagnostics.panasonic),sony(diagnostics.sony),mdns()])).flat().filter(x=>x.ip===data.ip).sort((x,y)=>(y.protocol==='Panasonic EasyIP')-(x.protocol==='Panasonic EasyIP'))[0];if(p)c=await announcedCamera(p);}reply({devices:c?[c]:[],diagnostics});return;}
- throw Error('Unsupported action. Vendor network rewriting is intentionally not implemented.');
+ if(req.url==='/panasonic/network'){if(busy)throw Error('Wait for the current scan to finish, then try again.');const want=panasonicValidate(data);busy=true;try{reply(await panasonicApply(want));}finally{busy=false;}return;}
+ throw Error('Unsupported action.');
  }catch(e){reply({error:e.message});}
-}).listen(3344,'127.0.0.1',()=>console.log(`ptzIP companion listening on 127.0.0.1:3344\nApp origin: ${allowedOrigin}\nPairing token (paste into ptzIP): ${token}\nRead-only discovery and TCP checks. No camera settings will be modified.`));
+}).listen(3344,'127.0.0.1',()=>console.log(`ptzIP companion listening on 127.0.0.1:3344\nApp origin: ${allowedOrigin}\nPairing token (paste into ptzIP): ${token}\nDiscovery and TCP checks are read-only. Camera settings change only when you confirm a Panasonic address change in ptzIP.`));

@@ -28,10 +28,12 @@
 ## External limits
 
 - Physical camera verification requires cameras on the user’s LAN. Companion pairing, HTTP identification, TCP check, remote launch and read-only safeguards were verified against a local test camera endpoint.
-- Proprietary vendor UDP adapters and native Electron packaging are not included; live subnet rewriting remains unavailable by design until tested adapters exist.
+- Address changes work for Panasonic cameras only (EasyIP exchange, tested against recorded packets and a stand-in camera, not yet on physical cameras); other brands remain read-only.
 - [x] Manual IP query shows reachable unidentified devices
 - [x] Sony, Blackmagic (Bonjour) and Canon (XC web info) discovery
 - [x] Show Single Cell Films LTD name and the supplied company logo in the copyright and ownership credit.
 - [x] Add a zero-camera diagnosis with searched connections, method results, next steps and a complete report.
 - [x] Rebrand the icon: no perforation marks, bigger lens and target, blue PTZ lens in the centre; rebuilt every icon size, favicon and installer icon.
 - [ ] Publish approved-logo desktop installers — GitHub run 45473809479 requested on approved-artwork commit 8e3a07a; waiting for GitHub's queued build to start and finish.
+- [x] Change a Panasonic camera's IP address, mask, gateway, DNS and port from the inspector (v1.2.0).
+- [ ] Publish v1.2.0 desktop installers and the website so the address change reaches the installed app — waiting on the user's go-ahead.

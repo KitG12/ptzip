@@ -84,3 +84,66 @@ describe('Panasonic AW-UE100 replying with an IPCARD model', () => {
     expect(h.parseSony(r)).toMatchObject({ brand: 'Panasonic', model: 'AW-UE100' });
   });
 });
+describe('Panasonic address change', () => {
+  // Bytes recorded from Panasonic's own tool changing a camera to 10.1.0.216.
+  const want = { mac: 'A8:13:74:76:A8:6B', ip: '10.1.0.216', cidr: 24, gateway: '10.1.0.1', dns1: '10.1.0.250', dns2: '10.1.0.251', port: 80 };
+  const pcMac = [0x00, 0x1c, 0x42, 0x4b, 0xbb, 0xf8];
+  const pcIp = [10, 1, 0, 53];
+  it('builds the same change request Panasonic’s tool sends, including checksum', () => {
+    expect(h.panasonicSetRequest(want, pcMac, pcIp).toString('hex')).toBe('000100af0002a8137476a86b001c424bbbf80a010035000120111e11231f1e191300000202000000000000000000000000000001030001000100002000040a0100d800210004ffffff00002200040a010001002300080a0100fa0a0100fb00250002005000400010fe80000000000000aa1374fffe76a86b004100100000000000000000000000000000000000420020000000000000000000000000000000000000000000000000000000000000000000440002005000a000040a0100d800a10004ffffff0000a200040a01000100a300080a0100fa0a0100fb00a6000192ffff219c');
+  });
+  it('recognises the camera’s acknowledgement and answers with the recorded confirmation', () => {
+    const ack = Buffer.from('000100000003a8137476a86b001c424bbbf80a010035000120111e11231f1e1913000002020000000000000000000000ffff0848', 'hex');
+    expect(h.parsePanasonicAck(ack, want.mac)).toMatchObject({ srcIp: '10.1.0.53' });
+    expect(h.parsePanasonicAck(ack, 'A8:13:74:76:A8:6C')).toBeNull();
+    expect(h.panasonicConfirm(want.mac, pcMac, pcIp).toString('hex')).toBe('000100000004a8137476a86b001c424bbbf80a010035000220111e11231f1e1913000002020000000000000000000000ffff084a');
+  });
+  it('refuses unsafe changes before anything is sent', () => {
+    expect(h.panasonicValidate(want)).toEqual(want);
+    expect(() => h.panasonicValidate({ ...want, mac: 'Not reported' })).toThrow('hardware ID');
+    expect(() => h.panasonicValidate({ ...want, ip: '8.8.8.8' })).toThrow('private');
+    expect(() => h.panasonicValidate({ ...want, ip: '10.1.0.255' })).toThrow('broadcast');
+    expect(() => h.panasonicValidate({ ...want, gateway: '10.2.0.1' })).toThrow('Gateway');
+  });
+});
+describe('Panasonic address change exchange', () => {
+  const camMac = [0x20, 0xc6, 0xeb, 0xef, 0x6d, 0xca];
+  // Stand-in camera following the recorded exchange: announce, acknowledge a change, apply it once confirmed.
+  function fakeCamera(acknowledges: boolean) {
+    const state = { ip: [192, 168, 1, 147], gateway: [192, 168, 1, 1], confirmed: false };
+    let pending: { ip: number[]; gateway: number[] } | null = null;
+    const cam = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    const out = (b: number[]) => { cam.setBroadcast(true); cam.send(Buffer.from(b), 10669, '255.255.255.255'); };
+    cam.on('message', (b: Buffer) => {
+      const type = b.readUInt16BE(4), from = [...b.subarray(12, 22)];
+      if (type === 0x0d) out([0,1,1,0x75,0,0x0e, ...camMac, ...from, ...Array(36).fill(0), ...tlv(0x20, state.ip), ...tlv(0x21,[255,255,255,0]), ...tlv(0x22, state.gateway),
+        ...tlv(0x23,[0,0,0,0,0,0,0,0]), ...tlv(0x25,[0,80]), ...tlv(0xa6,[0x92]), ...tlv(0xa7,text('AW-UE100',16)), ...tlv(0xa8,text('CAM:UE100',16)), 0xff,0xff,0,0]);
+      if (type === 2 && acknowledges && [...b.subarray(6, 12)].join() === camMac.join()) {
+        const sum = ([...b.subarray(0, -2)].reduce((a, x) => a + x, 0) + 1) & 0xffff;
+        if (sum !== b.readUInt16BE(b.length - 2)) return;
+        pending = { ip: [...b.subarray(62, 66)], gateway: [...b.subarray(78, 82)] };
+        out([...b.subarray(0, 2), 0, 0, 0, 3, ...b.subarray(6, 48), 0xff, 0xff, 0, 0]);
+      }
+      if (type === 4 && pending) { Object.assign(state, pending, { confirmed: true }); pending = null; }
+    });
+    return { state, close: () => cam.close(), ready: new Promise<void>(r => cam.bind(10670, () => r())) };
+  }
+  const want = { mac: '20:C6:EB:EF:6D:CA', ip: '192.168.10.20', cidr: 24, gateway: '192.168.10.1', dns1: '0.0.0.0', dns2: '0.0.0.0', port: 80 };
+  it('changes the camera’s address and confirms the camera reports the new one', async () => {
+    const cam = fakeCamera(true); await cam.ready;
+    try {
+      expect(await h.panasonicApply(want)).toMatchObject({ acknowledged: true, verified: true, previous: '192.168.1.147', ip: '192.168.10.20' });
+      expect(cam.state).toMatchObject({ ip: [192, 168, 10, 20], gateway: [192, 168, 10, 1], confirmed: true });
+    } finally { cam.close(); }
+  }, 20000);
+  it('reports a failure when the camera does not confirm', async () => {
+    const cam = fakeCamera(false); await cam.ready;
+    try {
+      await expect(h.panasonicApply(want)).rejects.toThrow('did not confirm');
+      expect(cam.state.ip).toEqual([192, 168, 1, 147]);
+    } finally { cam.close(); }
+  }, 20000);
+  it('sends nothing when the camera cannot be found first', async () => {
+    await expect(h.panasonicApply(want)).rejects.toThrow('nothing was sent');
+  }, 20000);
+});

@@ -148,7 +148,7 @@ export default function CameraFinder() {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Camera-Token": token },
         body: JSON.stringify(data),
-        signal: AbortSignal.timeout(path === "/scan" ? 600000 : 10000),
+        signal: AbortSignal.timeout(path === "/scan" ? 600000 : path === "/panasonic/network" ? 40000 : 10000),
       });
     } catch {
       setPaired(false);
@@ -957,6 +957,31 @@ export default function CameraFinder() {
               onUpdate={(c) => {
                 setCameras((cs) => cs.map((x) => (x.id === c.id ? c : x)));
                 log(`${c.name} network updated to ${c.ip} (simulation).`, "success");
+              }}
+              onApplyLive={async (c, next) => {
+                log(`Sending new network settings to ${c.name}…`);
+                let result: { verified?: boolean };
+                try {
+                  result = await companion("/panasonic/network", {
+                    mac: c.mac, ip: next.ip, cidr: next.cidr, gateway: next.gateway,
+                    dns1: next.dns1, dns2: next.dns2, port: next.port,
+                  });
+                } catch (e) {
+                  const message = e instanceof Error ? e.message : "Could not change the camera.";
+                  const shown = /Unsupported action/.test(message)
+                    ? "This ptzIP desktop app is too old to change camera addresses. Install the latest version from the download page."
+                    : message;
+                  log(`${c.name}: ${shown}`, "error");
+                  throw Error(shown);
+                }
+                setCameras((cs) => cs.map((x) => (x.id === c.id ? { ...x, ...next, name: x.name, securePort: x.securePort } : x)));
+                if (result.verified) {
+                  toast.success("Camera address changed", { description: `${c.name} → ${next.ip}` });
+                  log(`${c.name} now reports ${next.ip}/${next.cidr}.`, "success");
+                } else {
+                  toast.warning("Camera accepted the change", { description: "It has not reported the new address yet. Run Scan Network to check." });
+                  log(`${c.name} accepted the change to ${next.ip} but has not reported it yet. Scan again to check.`);
+                }
               }}
               onPing={ping}
               onRemote={openRemote}

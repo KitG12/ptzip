@@ -34,13 +34,13 @@ use the editor.
 - Real LAN discovery uses the downloadable origin-and-token-restricted loopback companion because the hosted app cannot access workstation UDP networks.
 - Keep the old helper download URL compatible with the branded helper; both copies must implement the same validated bounded scan targets.
 - Automatic scans enumerate private IPv4 interfaces in the local companion, with local /24 bounds on large networks; browsers must never fabricate connected interfaces or bypass pairing.
-- Keep the companion read-only until tested vendor adapters exist; never imply a simulated action modifies physical devices.
-- Panasonic discovery reimplements the EasyIP UDP request/announcement (10670→10669) from documented facts only, read-only; reconfiguration packets are never sent.
+- Discovery stays read-only; the companion's only write path is the user-confirmed Panasonic address change (validated private unicast target, camera re-found by MAC first). Other brands stay read-only until an adapter is built from recorded exchanges; never imply a simulated action modifies physical devices.
+- Panasonic support reimplements the EasyIP UDP exchange from documented facts only: discovery request/announcement (10670→10669) and the address change (request type 2 → camera ack type 3 → confirm type 4 → announcement), echoing fields ptzIP does not understand from the camera's own announcement; tests pin the bytes to recorded packets.
 - UDP vendor searches send from a socket bound to each adapter address, and on macOS the desktop app also uses a bundled C sender (electron/native, IP_BOUND_IF, built in CI) because macOS routes 255.255.255.255 only via the default route; scans return per-method diagnostics.
 - Camera records are session-only; local discovery does not need cloud persistence.
 - Desktop installation uses manifest-only PWA support with bundled icons; do not add an app-shell service worker unless offline use is requested, to avoid stale preview caches.
 - The web page is only a download page; the scanner UI renders solely inside the Electron shell (detected via the preload bridge), and the Demo Sandbox is not shown.
-- The Electron desktop shell loads the published web app and forks the same read-only helper with an injected token exposed via preload, so desktop users auto-pair; installers are built only in GitHub Actions (electron-builder), never in the Lovable build.
+- The Electron desktop shell loads the published web app and forks the same helper with an injected token exposed via preload, so desktop users auto-pair; installers are built only in GitHub Actions (electron-builder), never in the Lovable build.
 - Native release checks use a main-frame, origin-restricted IPC call to a fixed GitHub endpoint and validated platform assets; no camera or credential data is sent, and checks never auto-install.
 - Read connected interface addresses from authenticated companion health responses, refresh while idle, and preserve multiple adapters sharing a subnet so crew can see actual connections.
 - Address-range badges compare camera addresses with actual interface prefixes, not bounded sweep prefixes; an unanswered web port alone is not evidence of a different subnet.

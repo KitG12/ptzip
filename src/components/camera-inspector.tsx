@@ -13,6 +13,16 @@ import { Button } from "@/components/ui/button";
 import { Camera, Network, mask, validateChange } from "@/lib/cameras";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { toast } from "sonner";
+// Why a real (non-demo) camera's address cannot be changed from ptzIP, or "" when it can.
+export function liveChangeBlocker(camera: Camera, canApply: boolean) {
+  if (camera.source !== "local") return "";
+  if (camera.brand !== "Panasonic")
+    return "ptzIP can change addresses on Panasonic cameras only for now. Use this camera’s own web page.";
+  if (camera.protocol !== "Panasonic EasyIP" || !/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/i.test(camera.mac))
+    return "Panasonic’s setup search has not found this camera, so its current settings cannot be read safely. Restart the camera and run Scan Network within 20 minutes.";
+  if (!canApply) return "Address changes are unavailable.";
+  return "";
+}
 export function CameraGlyph({ type, large = false }: { type: string; large?: boolean }) {
   return (
     <div className={large ? "camera-glyph large" : "camera-glyph"}>
@@ -61,6 +71,7 @@ export function CameraInspector({
   onPing,
   onIdentify,
   onRemote,
+  onApplyLive,
   busy,
 }: {
   camera: Camera;
@@ -69,11 +80,14 @@ export function CameraInspector({
   onPing: (c: Camera) => void;
   onIdentify: (c: Camera) => void;
   onRemote: (c: Camera) => void;
+  onApplyLive?: (c: Camera, next: Network) => Promise<void>;
   busy: boolean;
 }) {
   const [form, setForm] = useState<Network>({ ...camera });
   const [error, setError] = useState("");
   const [confirm, setConfirm] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const live = camera.source === "local";
   const keys = ["name", "ip", "cidr", "port", "securePort", "gateway", "dns1", "dns2"] as const;
   const changed = keys.some((k) => camera[k] !== form[k]);
   const field = <K extends keyof Network>(k: K, v: Network[K]) => {
@@ -91,16 +105,29 @@ export function CameraInspector({
   function prepare() {
     try {
       validateChange(camera, form, cameras);
-      if (camera.source === "local")
-        throw Error(
-          "Live network rewriting requires a tested vendor adapter. Use the camera Web UI; this companion is read-only.",
-        );
+      const reason = liveChangeBlocker(camera, !!onApplyLive);
+      if (reason) throw Error(reason);
       setConfirm(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Check your settings.");
     }
   }
-  function apply() {
+  async function apply() {
+    if (live) {
+      setApplying(true);
+      try {
+        const valid = validateChange(camera, form, cameras);
+        const reason = liveChangeBlocker(camera, !!onApplyLive);
+        if (reason || !onApplyLive) throw Error(reason || "Address changes are unavailable.");
+        await onApplyLive(camera, valid);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not apply settings.");
+      } finally {
+        setApplying(false);
+        setConfirm(false);
+      }
+      return;
+    }
     try {
       const valid = validateChange(camera, form, cameras);
       onUpdate({ ...camera, ...valid });
@@ -167,6 +194,8 @@ export function CameraInspector({
               <input
                 id="camera-name"
                 maxLength={60}
+                disabled={live}
+                title={live ? "Change the name in the camera’s own web page" : undefined}
                 value={form.name}
                 onChange={(e) => field("name", e.target.value)}
               />
@@ -189,6 +218,8 @@ export function CameraInspector({
                   type="number"
                   min={1}
                   max={65535}
+                  disabled={live}
+                  title={live ? "Change the HTTPS port in the camera’s own web page" : undefined}
                   value={form.securePort}
                   onChange={(e) => field("securePort", +e.target.value)}
                 />
@@ -337,11 +368,14 @@ export function CameraInspector({
             : "LIVE DEVICE · LOCAL COMPANION"}
         </div>
       </div>
-      <Dialog open={confirm} onOpenChange={setConfirm}>
+      <Dialog open={confirm} onOpenChange={(open) => !applying && setConfirm(open)}>
         <DialogContent>
           <DialogTitle>Confirm network reconfiguration</DialogTitle>
           <DialogDescription>
-            Review changes for {camera.brand} {camera.model}. This updates the demo device only.
+            Review changes for {camera.brand} {camera.model}.{" "}
+            {live
+              ? "This changes the real camera. If the new address is outside this computer’s range, you will need to change this computer’s address to reach it again."
+              : "This updates the demo device only."}
           </DialogDescription>
           <div className="change-table">
             <div>
@@ -360,10 +394,12 @@ export function CameraInspector({
               ))}
           </div>
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setConfirm(false)}>
+            <Button variant="outline" disabled={applying} onClick={() => setConfirm(false)}>
               Cancel
             </Button>
-            <Button onClick={apply}>Apply Changes</Button>
+            <Button disabled={applying} onClick={apply}>
+              {applying ? "Changing camera…" : live ? "Change Camera Address" : "Apply Changes"}
+            </Button>
           </div>
         </DialogContent>
       </Dialog>
