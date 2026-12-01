@@ -41,3 +41,4 @@
 - [x] Add a Pair with RigRunner panel with a persistent token, working Copy button, and restart behaviour.
 - [x] Test bridge rules, bundled PTZ/ATEM behaviour, existing scanning/address editing, and the pairing panel.
 - [ ] Publish the v1.3.0 website and build new Mac and Windows installers.
+- [x] v1.3.0 Desktop release — published on GitHub (run 10, commit 161ebd8); Mac and Windows installers with the RigRunner bridge serve from releases/latest.
